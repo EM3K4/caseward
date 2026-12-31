@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { openClient } from "../src/db/connect.ts";
 
 const { DATABASE_URL, PORT = "10000", PATH, CHECK_REF = "local copy" } = process.env;
 if (!DATABASE_URL) { console.error("DATABASE_URL is needed"); process.exit(1); }
@@ -23,6 +24,11 @@ createServer((request, response) => {
 // Render's free plan sleeps after 15 minutes without a visitor. Visit ourselves, only while the tests run.
 const { RENDER_EXTERNAL_URL } = process.env, awake = RENDER_EXTERNAL_URL ? setInterval(() => void fetch(`${RENDER_EXTERNAL_URL}/health`).catch(() => {}), 300_000) : undefined;
 
+// During a deploy, Render keeps the old copy running for a while. Only one copy may use the test record, so wait for the other to stop.
+const turn = await openClient(DATABASE_URL, "hosted-check");
+say("Waiting for any earlier check to stop");
+while (!(await turn.query("SELECT pg_try_advisory_lock(hashtextextended('caseward:hosted-check', 0)) AS mine")).rows[0].mine) await new Promise((r) => setTimeout(r, 2_000));
+
 let failed = false;
 for (const file of files) {
   say(`== ${file}`);
@@ -40,3 +46,4 @@ clearInterval(awake);
 say(`Memory: ${memory()}`);
 state = failed ? "FINISHED WITH FAILURES" : "FINISHED, ALL PASSED";
 say(`${state} after ${seconds()} s`);
+await turn.end();
