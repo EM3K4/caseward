@@ -32,7 +32,7 @@ while (!(await turn.query("SELECT pg_try_advisory_lock(hashtextextended('casewar
 let failed = false;
 for (const file of files) {
   say(`== ${file}`);
-  const child = spawn(process.execPath, ["--no-warnings", "--test-reporter=spec", `tests/${file}.test.ts`], { cwd: join(import.meta.dirname, ".."), env: { PATH, TEST_DATABASE_URL: DATABASE_URL, TEST_HOSTED: "1" } });
+  const child = spawn(process.execPath, ["--no-warnings", "--optimize-for-size", "--test-reporter=spec", `tests/${file}.test.ts`], { cwd: join(import.meta.dirname, ".."), env: { PATH, TEST_DATABASE_URL: DATABASE_URL, TEST_HOSTED: "1" } });
   let rest = "";
   child.stdout.on("data", (d) => {
     const parts = (rest + plain(String(d))).split("\n"); rest = parts.pop()!;

@@ -28,8 +28,7 @@ export async function takeCase(pool: pg.Pool, caseId: string): Promise<Session |
     throw error;
   }
   if (epoch === null) { lock.release(); return undefined; }
-  const dropped = () => {}; // if this connection drops, another worker may take the case; the ownership number then stops us
-  lock.on("error", dropped);
+  // If this connection drops, another worker may take the case. The ownership number then stops us.
 
   const connect = async () => {
     const client = await pool.connect();
@@ -53,7 +52,6 @@ export async function takeCase(pool: pg.Pool, caseId: string): Promise<Session |
       return work(client, current);
     })),
     release: async () => {
-      lock.off("error", dropped);
       try { await lock.query("SELECT caseward.leave_case($1)", [caseId]); lock.release(); } catch { lock.release(true); }
     },
   };

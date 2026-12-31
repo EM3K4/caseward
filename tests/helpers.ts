@@ -78,7 +78,13 @@ export async function world(custom: Partial<Policy> = {}) {
       if (scans) await provider.control("scans", { orderId, scans });
       return { orderId, id: await people.openComplaint(web, customer, orderId, "It says delivered but I never got it") };
     },
-    run: (id: string, extra: Partial<Options> = {}) => handleCase(worker, id, { ...options, ...extra }),
+    /** One attempt at the case. A worker killed a moment ago can still hold its claim for a few milliseconds, so wait for that, as a real worker does. */
+    run: async (id: string, extra: Partial<Options> = {}) => {
+      for (const start = Date.now(); ; await new Promise((r) => setTimeout(r, 50))) {
+        const result = await handleCase(worker, id, { ...options, ...extra });
+        if (result !== "busy" || Date.now() - start > 5_000 * patience) return result;
+      }
+    },
     status: async (id: string) => (await admin.query("SELECT status FROM caseward.complaints WHERE id = $1", [id])).rows[0].status as string,
     proposal: async (id: string) => (await admin.query("SELECT * FROM caseward.proposals WHERE complaint_id = $1 ORDER BY id DESC LIMIT 1", [id])).rows[0],
     action: async (id: string) => (await admin.query("SELECT * FROM caseward.actions WHERE complaint_id = $1 ORDER BY proposal_id DESC LIMIT 1", [id])).rows[0],
@@ -95,10 +101,13 @@ export type World = Awaited<ReturnType<typeof world>>;
 /** The code the database refused with, or "accepted". */
 export const refusedWith = async (work: Promise<unknown>) => { try { await work; return "accepted"; } catch (error) { return codeOf(error) ?? (error as Error).message; } };
 
+// Makes a worker report a different machine name, which is how Omega tells machines apart
+const elsewhere = `data:text/javascript,${encodeURIComponent('import os from "node:os"; import { syncBuiltinESMExports } from "node:module"; os.hostname = () => "another-machine"; syncBuiltinESMExports();')}`;
+
 /** A real, separate worker process for one case. */
-export function startWorker(w: { workerUrl: string; provider: { url: string } }, caseId: string | undefined, o: { killAt?: string; pauseAt?: string; pollMs?: number } = {}) {
+export function startWorker(w: { workerUrl: string; provider: { url: string } }, caseId: string | undefined, o: { killAt?: string; pauseAt?: string; pollMs?: number; otherMachine?: boolean } = {}) {
   const child: ChildProcess = track(fork(fileURLToPath(new URL("../src/case/worker.ts", import.meta.url)), {
-    silent: true, execArgv: ["--no-warnings"],
+    silent: true, execArgv: ["--no-warnings", "--optimize-for-size", ...(o.otherMachine ? ["--import", elsewhere] : [])],
     env: { PATH: process.env.PATH, DATABASE_URL: w.workerUrl, PROVIDER_URL: w.provider.url, WORKER_POLL_MS: String(o.pollMs ?? 50), WORKER_TEST_LOG: "1", ...(caseId ? { WORKER_ONLY_CASE: caseId } : {}), ...(o.killAt ? { WORKER_TEST_KILL_AT: o.killAt } : {}), ...(o.pauseAt ? { WORKER_TEST_PAUSE_AT: o.pauseAt } : {}) },
   }));
   let output = "";

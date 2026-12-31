@@ -16,7 +16,10 @@ const settings = (raw: string) => {
 
 export const openPool = (url: string, name: string, max = 4) => {
   const pool = new pg.Pool({ ...settings(url), max, application_name: name });
-  pool.on("error", () => {}); // a dropped idle connection is replaced on next use
+  // A dropped connection must never stop the process. An idle one is replaced on next use; one in use makes its next query fail,
+  // which the caller handles. Without the second line, a drop between two queries would crash the worker.
+  pool.on("error", () => {});
+  pool.on("connect", (client) => { client.on("error", () => {}); });
   return pool;
 };
 

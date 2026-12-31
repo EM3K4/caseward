@@ -6,6 +6,7 @@
   "description": "Complaint resolution on one shared record. A conversation ending doesn't mean a complaint is resolved.",
   "engines": { "node": ">=22.18.0" },
   "scripts": {
+    "worker": "node --no-warnings --optimize-for-size src/case/worker.ts",
     "check": "tsc",
     "test": "node --no-warnings tests/run.mjs"
   },
