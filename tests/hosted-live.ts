@@ -20,8 +20,9 @@ const idle = (state: string) => { say(state); createServer((_, r) => r.end(`${st
 
 let exists = (await one("SELECT to_regclass('caseward.complaints') IS NOT NULL AS yes")).yes;
 if (exists && (await one("SELECT obj_description(oid, 'pg_namespace') AS mark FROM pg_namespace WHERE nspname = 'caseward'")).mark !== TEMPORARY) await idle("STOPPED: this database holds a CASEWARD record that isn't a test. Nothing was touched");
-const state = async () => ((await one("SELECT obj_description('caseward.worker_runs'::regclass) AS s"))?.s ?? "") as string, remember = (s: string) => admin.query(`COMMENT ON TABLE caseward.worker_runs IS '${s}'`);
-const before = exists ? await state() : "", boot = exists ? Number(/start (\d+)/.exec(before)?.[1] ?? 0) + 1 : 1;
+const state = async () => ((await one("SELECT obj_description('caseward.worker_runs'::regclass) AS s"))?.s ?? "") as string, remember = (s: string) => admin.query(`COMMENT ON TABLE caseward.worker_runs IS '${s}, code ${version}'`);
+// A drill belongs to one version of the code. What an earlier version left counts as an earlier check.
+const version = CHECK_REF.slice(0, 7), saved = exists ? await state() : "", before = saved.endsWith(`, code ${version}`) ? saved : "", boot = before ? Number(/start (\d+)/.exec(before)?.[1] ?? 0) + 1 : 1;
 if (/finished|failed/.test(before)) await idle(`LIVE CHECK ALREADY ENDED: ${before}`);
 if (!/^start \d+/.test(before)) {
   // An earlier test run may still be using this database, in the container this one replaces. Answer the platform, wait for that run to stop, then clear what it left.
@@ -36,7 +37,8 @@ say(`start ${boot}, code ${CHECK_REF}, database version this program is made for
 const simulator = fork(join(import.meta.dirname, "../src/providers/simulated.ts"), { execArgv: ["--no-warnings"], env: { PATH } });
 const provider = `http://127.0.0.1:${await new Promise<number>((r) => simulator.once("message", (m: any) => r(m.port)))}`;
 const control = async (path: string, body?: unknown): Promise<any> => (await fetch(`${provider}/control/${path}`, body ? { method: "POST", body: JSON.stringify(body) } : {})).json();
-if (exists) for (const { order_id } of (await admin.query("SELECT order_id FROM caseward.complaints")).rows) await control("scans", { orderId: order_id, scans: wrongAddress });
+// Each container has its own simulator, and either container may handle any case, so every simulator knows every parcel of this drill.
+for (let n = 1; n <= 9; n++) await control("scans", { orderId: `LIVE-${n}`, scans: wrongAddress });
 
 let app: ChildProcess, ending = false;
 const start = () => { app = spawn(process.execPath, ["--no-warnings", "--optimize-for-size", "--disable-sigusr1", "src/run/start.ts"], { cwd: join(import.meta.dirname, ".."), stdio: "inherit", env: { PATH, DATABASE_URL: url, PROVIDER_URL: provider, PORT, HOST: "0.0.0.0" } }); };
@@ -45,7 +47,7 @@ const stopApp = () => new Promise<void>((r) => { if (app.exitCode !== null || ap
 process.on("SIGTERM", async () => { if (ending) process.exit(0); ending = true; say("the platform asked this container to stop"); await stopApp(); say(`stopped cleanly. Memory: ${memory()}`); process.exit(0); });
 const workerPid = async () => (await living([(await one("SELECT token FROM caseward.worker_runs ORDER BY id DESC LIMIT 1")).token]))[0];
 const status = async (id: string) => (await one("SELECT status FROM caseward.complaints WHERE id = $1", id)).status as string, isAt = (id: string, s: string) => async () => (await status(id)) === s;
-const open = async (n: number) => { const orderId = `LIVE-${n}`; await admin.query("INSERT INTO caseward.orders (id, business_id, customer_id, item, amount, currency, ship_to) VALUES ($1, 'b1', 'cu1', 'Kettle', 1499, 'INR', 'Flat 4B, Rose Court, 560034')", [orderId]); await control("scans", { orderId, scans: wrongAddress }); return { orderId, id: await people.openComplaint(web, "cu1", orderId, "It says delivered but I never got it") }; };
+const open = async (n: number) => { const orderId = `LIVE-${n}`; await admin.query("INSERT INTO caseward.orders (id, business_id, customer_id, item, amount, currency, ship_to) VALUES ($1, 'b1', 'cu1', 'Kettle', 1499, 'INR', 'Flat 4B, Rose Court, 560034')", [orderId]); return { orderId, id: await people.openComplaint(web, "cu1", orderId, "It says delivered but I never got it") }; };
 const approve = async (id: string) => people.decideProposal(web, "m1", (await one("SELECT id FROM caseward.proposals WHERE complaint_id = $1 ORDER BY id DESC LIMIT 1", id)).id, "approved", "Wrong address on the courier's record");
 const refunds = async (orderId: string) => (await control("ledger")).entries.filter((e: any) => e.orderId === orderId).length;
 const midRefund = async (n: number) => { const c = await open(n); await until("a proposal", isAt(c.id, "AWAITING_APPROVAL")); await control("mode", { replyAfterMs: 4_000 }); await approve(c.id); await until("the refund to happen", async () => (await refunds(c.orderId)) === 1); return c; };
