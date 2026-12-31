@@ -72,7 +72,7 @@ Every fact shows its source and time. Actions are labelled at one of four stages
 
 ## 4. Database
 
-Schema: `src/db/schema.sql`. It replaces the draft in `experiments/recovery/schema`. The diagram shows the main tables.
+Schema: `src/db/schema.sql`, which is version 1 and no longer changes, plus the numbered files in `src/db/upgrades/`. Every database is brought up to date before any worker starts. An upgrade that can't finish changes nothing **[tested]**. It replaces the draft in `experiments/recovery/schema`. The diagram shows the main tables.
 
 ```
 businesses ─< users, policies (versioned), orders

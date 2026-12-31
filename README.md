@@ -2,7 +2,9 @@
 
 Follows a customer complaint until the promise is kept. A conversation ending doesn't mean a complaint is resolved.
 
-**Status: milestone 1 of 6, waiting for the owner's review.** The shared record, complaint stages, safe actions and worker recovery are built and tested, for one kind of complaint: a parcel marked delivered that never arrived.
+**Status: milestone 1 of 6, still open.** The shared record, complaint stages, actions and worker recovery are built and tested, for one kind of complaint: a parcel marked delivered that never arrived.
+
+**Known faults, being fixed.** A later review showed that rare timing with a simulated provider that ignores repeat requests can make two refunds, and that a stuck worker isn't replaced automatically. See [Reliability work](docs/reliability.md).
 
 **Not built yet:** the AI agent (a fixed script stands in for it), the customer and business pages, voice, and the live Future AGI connection. All businesses, orders, couriers and refunds here are simulated.
 
@@ -23,7 +25,8 @@ This starts a temporary PostgreSQL 18 server, runs everything in one to two minu
 
 | Folder | What it holds |
 |---|---|
-| `src/db/schema.sql` | The shared record and the rules the database enforces |
+| `src/db/schema.sql` | The shared record and the rules the database enforces, version 1 |
+| `src/db/upgrades/` | Numbered upgrades that bring an existing database up to date |
 | `src/case/` | The worker: investigation, actions, reminders, recovery |
 | `src/record/` | What signed-in people can do |
 | `src/providers/` | The simulated courier and payment provider |
@@ -32,4 +35,5 @@ This starts a temporary PostgreSQL 18 server, runs everything in one to two minu
 
 - [Architecture](docs/architecture.md)
 - [Milestone 1: what was built, test results and limits](docs/milestone-1.md)
+- [Reliability work: known faults and progress](docs/reliability.md)
 - [Earlier evidence](docs/evidence-record.md)

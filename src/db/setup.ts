@@ -1,18 +1,17 @@
-// Prepares a database for CASEWARD: limited logins, the shared record, and Omega's own tables. Safe to run at every start.
+// Prepares a database for CASEWARD: limited logins, the shared record and its upgrades, and Omega's own tables. Safe to run at every start.
 // Must finish before any worker starts. Only this step uses the database owner's login.
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { inTransaction, loginFor, openClient, type Role } from "./connect.ts";
-
-const SCHEMA_VERSION = 1;
+import { applyUpgrades, loadUpgrades } from "./upgrades.ts";
 
 const createOmegaTable = (adminUrl: string) =>
   promisify(execFile)(process.execPath, ["--no-warnings", fileURLToPath(new URL("omega-tables.ts", import.meta.url))], { env: { PATH: process.env.PATH, DATABASE_CA: process.env.DATABASE_CA, DATABASE_URL: adminUrl } })
     .catch(() => { throw new Error("Omega's tables could not be created"); }); // the original error could contain the login
 
-export async function prepareDatabase(adminUrl: string) {
+export async function prepareDatabase(adminUrl: string, upgrades = loadUpgrades()) {
   const admin = await openClient(adminUrl, "caseward-setup");
   try {
     // A password is set only when the login doesn't work yet. Setting it again, even to the same value, makes a connection pooler
@@ -34,8 +33,7 @@ export async function prepareDatabase(adminUrl: string) {
       await admin.query("SELECT pg_advisory_xact_lock(hashtextextended('caseward:setup', 0))");
       const present = (await admin.query("SELECT to_regclass('caseward.schema_version') IS NOT NULL AS yes")).rows[0].yes;
       if (!present) await admin.query(readFileSync(new URL("schema.sql", import.meta.url), "utf8"));
-      const { version } = (await admin.query("SELECT max(version) AS version FROM caseward.schema_version")).rows[0];
-      if (version !== SCHEMA_VERSION) throw new Error(`the database is at schema version ${version}, this program needs ${SCHEMA_VERSION}`);
+      await applyUpgrades(admin, upgrades);
     });
 
     // Omega creates its own main table. Its checkpoint table is copied from version 1.17.2, because workers are not allowed to create tables.

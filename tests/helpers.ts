@@ -6,6 +6,7 @@ import type { Options } from "../src/case/driver.ts";
 import type { Policy } from "../src/case/policy.ts";
 import { openClient, openPool, codeOf } from "../src/db/connect.ts";
 import { prepareDatabase } from "../src/db/setup.ts";
+import type { Upgrade } from "../src/db/upgrades.ts";
 import { providerClient } from "../src/providers/client.ts";
 import * as people from "../src/record/people.ts";
 
@@ -42,7 +43,7 @@ export async function startProvider(ledgerFile?: string) {
   return { url, child, client: providerClient(url, 2_000 * patience), control, mode: (m: object) => control("mode", m), ledger: async (orderId: string) => (await control("ledger")).entries.filter((e: any) => e.orderId === orderId), stop: () => child.kill() };
 }
 
-export async function world(custom: Partial<Policy> = {}) {
+export async function world(custom: Partial<Policy> = {}, upgrades?: Upgrade[]) {
   const server = process.env.TEST_DATABASE_URL;
   if (!server) throw new Error("run the tests with: npm test");
   const name = `caseward_test_${randomBytes(4).toString("hex")}`, at = new URL(server);
@@ -54,7 +55,7 @@ export async function world(custom: Partial<Policy> = {}) {
     if (found) await client.query("DROP SCHEMA caseward, omega CASCADE");
   };
   if (hosted) await clear(root); else { await root.query(`CREATE DATABASE ${name}`); at.pathname = `/${name}`; }
-  const urls = await prepareDatabase(at.toString());
+  const urls = await prepareDatabase(at.toString(), upgrades);
   if (hosted) await root.query(`COMMENT ON SCHEMA caseward IS '${TEMPORARY.replace("'", "''")}'`);
   await root.end();
   const admin = openPool(at.toString(), "test-admin", hosted ? 2 : 4), web = openPool(urls.web, "test-web", hosted ? 2 : 4), worker = openPool(urls.worker, "test-worker", hosted ? 4 : 8);

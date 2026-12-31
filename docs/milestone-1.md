@@ -2,7 +2,7 @@
 
 31 December 2026. Omega 1.17.2, Node 22.24.0, Linux.
 
-**Status: all tests passed. Waiting for the owner's review.**
+**Status: still open.** All tests below passed, but a later review found faults they didn't cover. See [Reliability work](reliability.md).
 
 **The investigator in this milestone is a fixed script, not AI.** These results are about safety and recovery. They say nothing about how well an AI agent works. The shops, the courier and the refund provider are simulated. Future AGI is not connected.
 
