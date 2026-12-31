@@ -17,6 +17,7 @@ import * as people from "../src/record/people.ts";
 const hosted = process.env.TEST_HOSTED === "1", patience = hosted ? 8 : 1;
 export const moment = (ms: number) => new Promise((r) => setTimeout(r, ms * patience)); // spread to suit the speed of the machine
 export const parallel = hosted ? 1 : 4;
+/** Only for tests that need the database server's own administrator. The hosted login owns its database but isn't that. */
 export const cannotRunHosted = hosted ? "needs a database administrator, which the hosted service doesn't give us" : false;
 const TEMPORARY = "Temporary: created by CASEWARD's hosted check";
 

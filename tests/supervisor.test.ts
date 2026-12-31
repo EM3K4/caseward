@@ -4,7 +4,7 @@ import { describe, test, type TestContext } from "node:test";
 import { prepareDatabase } from "../src/db/setup.ts";
 import { loadUpgrades, upgradeFrom } from "../src/db/upgrades.ts";
 import { workerFlags } from "../src/run/supervisor.ts";
-import { alive, cannotRunHosted, moment, parallel, quick, refusedWith, startSupervisor, steps, until, world, type World } from "./helpers.ts";
+import { alive, moment, parallel, quick, refusedWith, startSupervisor, steps, until, world, type World } from "./helpers.ts";
 
 type Supervisor = ReturnType<typeof startSupervisor>;
 const using = async (o: Parameters<typeof startSupervisor>[1], check: (w: World, s: Supervisor, x: ReturnType<typeof steps>) => Promise<void>) => {
@@ -88,7 +88,7 @@ describe("stopping and versions", { concurrency: parallel }, () => {
 });
 const wrongAddressAgain = { status: "DELIVERED", address: "Rose Garden, 560043" };
 
-describe("what each login may do", { skip: cannotRunHosted }, () => {
+describe("what each login may do", () => {
   test("the supervisor's login sees no complaint, the worker's can't supervise, and only the leader may act", async () => {
     const w = await world(), { openPool } = await import("../src/db/connect.ts"), boss = openPool(w.supervisorUrl, "test"), v = loadUpgrades().length + 1;
     try {

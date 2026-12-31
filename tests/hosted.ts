@@ -1,6 +1,6 @@
 // Runs the tests on the hosted services, one file at a time, and shows the results on a plain page. A test deployment, not the application.
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -8,7 +8,13 @@ import { openClient } from "../src/db/connect.ts";
 
 const { DATABASE_URL, PORT = "10000", PATH, CHECK_REF = "local copy" } = process.env;
 if (!DATABASE_URL) { console.error("DATABASE_URL is needed"); process.exit(1); }
-const files = ["watch", "rules", "upgrades", "journey", "recovery", "workers", "supervisor", "takeover", "protection", "random-kills"], lines: string[] = [], started = Date.now();
+// The hosted runner unpacks this code two folders below its packages. The worker may read only packages beside its own code, as after a normal install.
+const root = join(import.meta.dirname, ".."), beside = join(root, "node_modules"), above = join(root, "../../node_modules");
+if (!existsSync(beside) && existsSync(above)) cpSync(above, beside, { recursive: true });
+if (process.env.CHECK_MODE === "live") { await import("./hosted-live.ts"); await new Promise(() => {}); }
+
+const all = ["old-program", "supervisor", "takeover", "real-limits", "protection", "upgrades", "watch", "rules", "journey", "recovery", "workers", "random-kills"];
+const files = process.env.CHECK_FILES?.split(",").filter((f) => all.includes(f)) ?? all, lines: string[] = [], started = Date.now();
 let state = "running";
 const seconds = () => Math.round((Date.now() - started) / 1000);
 const memory = () => { try { const [now, limit] = ["memory.peak", "memory.max"].map((f) => Number(readFileSync(`/sys/fs/cgroup/${f}`, "utf8")) / 1048576); return limit! <= 1024 ? `${Math.round(now!)} of ${limit} MB at most` : "not measurable here"; } catch { return "not measurable here"; } };
@@ -32,7 +38,7 @@ while (!(await turn.query("SELECT pg_try_advisory_lock(hashtextextended('casewar
 let failed = false;
 for (const file of files) {
   say(`== ${file}`);
-  const child = spawn(process.execPath, ["--no-warnings", "--optimize-for-size", "--test-reporter=spec", `tests/${file}.test.ts`], { cwd: join(import.meta.dirname, ".."), env: { PATH, TEST_DATABASE_URL: DATABASE_URL, TEST_HOSTED: "1" } });
+  const child = spawn(process.execPath, ["--no-warnings", "--optimize-for-size", "--test-reporter=spec", `tests/${file}.test.ts`], { cwd: root, env: { PATH, TEST_DATABASE_URL: DATABASE_URL, TEST_HOSTED: "1" } });
   let rest = "";
   child.stdout.on("data", (d) => {
     const parts = (rest + plain(String(d))).split("\n"); rest = parts.pop()!;

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, connect, type Socket } from "node:net";
 import { describe, test } from "node:test";
 import { living } from "../src/run/leftovers.ts";
-import { alive, cannotRunHosted, moment, parallel, quick, startProgram, startSupervisor, startWorker, steps, until, world, type World } from "./helpers.ts";
+import { alive, moment, parallel, quick, startProgram, startSupervisor, startWorker, steps, until, world, type World } from "./helpers.ts";
 
 const runs = (w: World) => w.rows("SELECT * FROM worker_runs ORDER BY id");
 const workerOf = async (w: World, run = -1) => (await living([(await runs(w)).at(run).token]))[0]!;
@@ -69,7 +69,7 @@ async function wire(target: string) {
   return { through: (url: string) => { const u = new URL(url); u.hostname = "127.0.0.1"; u.port = String((server.address() as any).port); return u.toString(); },
     set: (m: typeof mode) => { mode = m; if (m !== "silent") for (const s of pairs) s.destroy(); }, close: () => { for (const s of pairs) s.destroy(); server.close(); } };
 }
-describe("the database goes away", { concurrency: parallel, skip: cannotRunHosted }, () => {
+describe("the database goes away", { concurrency: parallel, skip: process.env.TEST_HOSTED === "1" ? "these cut a plain connection to a local database; the hosted database's encrypted connection can't pass through the test's stand-in" : false }, () => {
   for (const how of ["cut", "silent"] as const) test(`for longer than a lease (${how}): work stops, and starts again with nobody's help when it returns`, async () => withWorld(async (w, x) => {
     const line = await wire(w.supervisorUrl), s = startSupervisor({ provider: w.provider, supervisorUrl: line.through(w.supervisorUrl), workerUrl: line.through(w.workerUrl) });
     try {
@@ -88,7 +88,7 @@ describe("the database goes away", { concurrency: parallel, skip: cannotRunHoste
   }));
 });
 
-test("records left incomplete or contradicting each other are put right at the next start, with one refund each", { skip: cannotRunHosted }, async () => withWorld(async (w, x) => {
+test("records left incomplete or contradicting each other are put right at the next start, with one refund each", async () => withWorld(async (w, x) => {
   const thread = "(SELECT id FROM omega.omega_workflow_runs WHERE record->'metadata'->>'threadId' LIKE $1 || ':remedy:%')", run = "UPDATE omega.omega_workflow_runs SET", where = "WHERE record->'metadata'->>'threadId' LIKE $1 || ':remedy:%'";
   const damage: Record<string, [string, ...string[]]> = {
     "Omega's checkpoints are missing": ["after-provider-reply", `DELETE FROM omega.omega_workflow_runs_checkpoints WHERE run_id IN ${thread}`],
