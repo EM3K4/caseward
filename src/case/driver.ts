@@ -2,14 +2,17 @@
 import { agentStep, createOmega, createWorkflowCheckpointer, defineWorkflow, inputStep, outputStep, PostgresWorkflowRunStore, tool, toolStep, waitStep } from "@future-agi/omega-core";
 import { functionModel } from "@future-agi/omega-core/testing";
 import type pg from "pg";
-import { codeOf, refusal } from "../db/connect.ts";
+import { codeOf, refusal, type Db } from "../db/connect.ts";
 import type { Provider } from "../providers/client.ts";
 import { decide, investigationTools } from "./investigate.ts";
 import { chaseBusiness, handleAnswer, handleApproval, handleCustomer, handleDecision } from "./people.ts";
 import { carryOut, checkOutcome, currentAction, toPerson, unsettled } from "./remedy.ts";
-import { moveTo, note, passOf, say, takeCase, type Case, type Session } from "./session.ts";
+import { limits, pick, spread } from "../run/limits.ts";
+import { moveTo, note, passOf, say, takeCase, type Case, type Owner, type Session } from "./session.ts";
+import { during } from "./stage.ts";
 
-export type Options = { provider: Provider; pollMs?: number; lookAgainMs?: number; leaseMs?: number; maxFailures?: number };
+/** leaseMs is Omega's claim on a waiting workflow. How long this worker owns the case is under owner. */
+export type Options = { provider: Provider; pollMs?: number; lookAgainMs?: number; leaseMs?: number; maxFailures?: number; owner?: Owner; workMs?: number; retryMs?: number[]; stopping?: () => boolean };
 
 // Milestone 1 stand-in for the AI: always reads both sources, in order. It makes no judgement. The real model arrives in milestone 2.
 const scripted = functionModel({
@@ -41,7 +44,7 @@ const remedy = defineWorkflow({
   ],
 }).workflow;
 
-async function runWorkflow(session: Session, options: Options, which: "investigation" | "remedy", key: string, resume?: Record<string, string>) {
+async function runWorkflow(session: Session, options: Options, which: "investigation" | "remedy", key: string, resume?: Record<string, string>, afresh = false) {
   let raised: unknown; // Omega turns a failed step into a failed run; keep the real reason
   const step = (name: string, description: string, work: () => Promise<unknown>) => tool({
     name, description, inputSchema: {},
@@ -63,7 +66,7 @@ async function runWorkflow(session: Session, options: Options, which: "investiga
   };
   const thread = `${session.caseId}:${which}:${key}`;
   let run: { status: string };
-  try { run = await go(thread); } catch (error) {
+  try { run = await go(afresh ? `${thread}:owner-${session.epoch}` : thread); } catch (error) {
     if ((error as Error).name !== "WorkflowThreadBusyError") throw error;
     // The worker we took over from is still alive on this machine, so Omega won't continue its run. The database already refuses
     // its writes. Every step can be repeated safely, so run this stage again from the shared record.
@@ -116,7 +119,9 @@ async function step(session: Session, options: Options): Promise<boolean> {
         if (found?.found?.status === "settled" || over) state = "ready";
         else { await lookAgainLater(session, options); return false; }
       }
-      const result = await runWorkflow(session, options, "remedy", a.action_key, state === "ready" ? { outcome: "ready to check" } : undefined);
+      let result = await runWorkflow(session, options, "remedy", a.action_key, state === "ready" ? { outcome: "ready to check" } : undefined);
+      // Omega says it is waiting for the provider, but our record says nothing was confirmed. The record decides: do the step again, which looks before sending.
+      if (result === "waiting" && c.status === "ACTION_IN_PROGRESS" && (await read(session)).status === c.status) result = await runWorkflow(session, options, "remedy", a.action_key, undefined, true);
       if (result === "waiting" && (await read(session)).status === c.status && c.status === "ACTION_IN_PROGRESS") throw new Error("the action did not move forward");
       return true;
     }
@@ -133,26 +138,45 @@ async function findOnly(session: Session, options: Options) {
   return true;
 }
 
-export async function handleCase(pool: pg.Pool, caseId: string, options: Options): Promise<"busy" | "done" | "outdated" | "will retry"> {
-  const session = await takeCase(pool, caseId);
+/** The same provider, with each request shown as its own stage, so a request that never ends is noticed. */
+const watched = (p: Provider): Provider => ({
+  scans: (order) => during("asking the courier", limits.courier, () => p.scans(order)),
+  find: (key) => during("looking up an action", limits.provider * 1.5, () => p.find(key)),
+  send: (request) => during("sending an action", limits.provider, () => p.send(request)),
+});
+
+export async function handleCase(pool: pg.Pool, caseId: string, given: Options): Promise<"busy" | "done" | "outdated" | "will retry"> {
+  const options = { ...given, provider: watched(given.provider) };
+  const session = await takeCase(pool, caseId, options.owner);
   if (!session) return "busy";
-  try {
-    for (let steps = 0, claims = 0; steps < 40; steps++) {
-      try {
-        if (!(await step(session, options))) return "done";
-      } catch (error) {
-        const code = codeOf(error);
-        if (code === refusal.outdatedWorker) return "outdated"; // someone else has the case now
-        if (code === refusal.newEvidence) continue;              // the case changed underneath us: read it again
-        // An earlier worker's claim on a waiting workflow is about to lapse: its renewals are now refused.
-        if ((error as Error).name === "WorkflowRunClaimError" && claims++ < 40) { await new Promise((r) => setTimeout(r, 250)); steps--; continue; }
-        return await recordFailure(session, options, error as Error);
-      }
+  // One deadline for the whole case, moved only by lasting progress. Going round in circles doesn't extend it.
+  try { return await during("working on a case", options.workMs ?? limits.work, () => work(session, options), true); } finally { await session.release(); }
+}
+
+async function work(session: Session, options: Options): Promise<"done" | "outdated" | "will retry"> {
+  for (let steps = 0, claims = 0; steps < 40; steps++) {
+    if (options.stopping?.()) return "done"; // nothing is lost: the next worker reads the record
+    try {
+      const { failures, status } = await read(session);
+      if (failures >= (options.maxFailures ?? 5) && canGoToPerson.includes(status)) await session.change(giveUp); // it keeps failing, or keeps breaking the worker
+      else if (!(await step(session, options))) return "done";
+    } catch (error) {
+      const code = codeOf(error);
+      if (code === refusal.outdatedWorker) return "outdated"; // someone else has the case now
+      if (code === refusal.newEvidence) continue;              // the case changed underneath us: read it again
+      // An earlier worker's claim on a waiting workflow is about to lapse: its renewals are now refused.
+      if ((error as Error).name === "WorkflowRunClaimError" && claims++ < 40) { await new Promise((r) => setTimeout(r, 250)); steps--; continue; }
+      return await recordFailure(session, options, error as Error);
     }
-    return "done";
-  } finally {
-    await session.release();
   }
+  return "done";
+}
+
+const canGoToPerson = ["INVESTIGATING", "NEEDS_INFO", "AWAITING_APPROVAL", "ACTION_IN_PROGRESS", "FOLLOWING_UP"];
+async function giveUp(db: Db, c: Case) {
+  if (!canGoToPerson.includes(c.status)) return;
+  await db.query("UPDATE actions SET status = 'CANCELLED' WHERE complaint_id = $1 AND status = 'INTENDED'", [c.id]); // never sent, so a person may decide afresh
+  await toPerson(db, c, "CASEWARD tried several times and couldn't finish this step. If an action was in progress, its outcome may be unknown: check with the provider.", "We've hit a problem we couldn't get past on our own.");
 }
 
 /** The safety net: try again a few times, then hand the case to a person rather than leaving it stuck. */
@@ -161,9 +185,8 @@ async function recordFailure(session: Session, options: Options, error: Error): 
     await session.change(async (db, c) => {
       const failures = c.failures + 1;
       await note(db, c.id, "step_failed", { status: c.status, failures, reason: codeOf(error) ?? error.name });
-      if (failures >= (options.maxFailures ?? 5) && ["INVESTIGATING", "ACTION_IN_PROGRESS", "FOLLOWING_UP"].includes(c.status))
-        return toPerson(db, c, "CASEWARD tried several times and couldn't finish this step. If an action was in progress, its outcome may be unknown: check with the provider.", "We've hit a problem we couldn't get past on our own.");
-      await db.query("UPDATE complaints SET failures = $2, next_try_real = now() + make_interval(secs => $3) WHERE id = $1", [c.id, failures, Math.min((options.pollMs ?? 5_000) * 2 ** failures, 60_000) / 1000]);
+      if (failures >= (options.maxFailures ?? 5) && canGoToPerson.includes(c.status)) return giveUp(db, c);
+      await db.query("UPDATE complaints SET failures = $2, next_try_real = now() + make_interval(secs => $3) WHERE id = $1", [c.id, failures, spread(pick(options.retryMs ?? limits.retry, failures)) / 1000]);
     });
     return "will retry";
   } catch (second) {

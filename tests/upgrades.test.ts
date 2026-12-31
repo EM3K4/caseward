@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { codeOf } from "../src/db/connect.ts";
+import { codeOf, openClient } from "../src/db/connect.ts";
 import { prepareDatabase } from "../src/db/setup.ts";
 import { fingerprint, loadUpgrades, upgradeFrom } from "../src/db/upgrades.ts";
-import { startWorker, steps, until, world, type World } from "./helpers.ts";
+import { cannotRunHosted, refusedWith, startWorker, steps, until, world, type World } from "./helpers.ts";
+import { versionOne } from "./version-1.ts";
 
 const real = loadUpgrades(), next = (sql: string) => [...real, upgradeFrom(real.length + 2, "made-up", sql)];
 
@@ -35,31 +36,50 @@ const versions = async (w: World) => (await w.rows("SELECT version FROM schema_v
 const current = [1, ...real.map((u) => u.version)];
 const withVersion1 = async (check: (w: World) => Promise<void>) => { const w = await world({}, []); try { assert.deepEqual(await versions(w), [1]); await check(w); } finally { await w.close(); } };
 
-test("version 1 with cases at every stage: every row survives, and unfinished cases finish with one refund", async () => withVersion1(async (w) => {
-  const { approved, isAt, finish, exactlyOne } = steps(() => w);
-  const open = await w.newCase(), waiting = await w.newCase(), person = await w.newCase({ status: "DELIVERED", address: "Flat 4B, Rose Court, 560034", otpVerified: true });
-  await w.run(waiting.id); await w.run(person.id);
-  const agreed = await approved(), following = await approved(), finished = await approved();
-  await w.run(following.id); await w.run(finished.id); await w.provider.control("settle", { orderId: finished.orderId }); await w.run(finished.id); await w.answerOutcome(w.web, "cu1", finished.id, "fixed"); await w.run(finished.id);
-  const killed = async (c: { id: string; orderId: string }, killAt: string) => { assert.equal(await startWorker(w, c.id, { killAt }).exited, "SIGKILL"); return c; };
-  const investigating = await killed(await w.newCase(), "courier-read"), unsent = await killed(await approved(), "after-sending-mark"), sent = await killed(await approved(), "after-provider-reply");
-  const stage = async () => Promise.all([open, waiting, person, agreed, following, finished, investigating, unsent, sent].map((c) => w.status(c.id)));
-  assert.deepEqual(await stage(), ["OPEN", "AWAITING_APPROVAL", "HUMAN_REVIEW", "AWAITING_APPROVAL", "FOLLOWING_UP", "RESOLVED", "INVESTIGATING", "ACTION_IN_PROGRESS", "ACTION_IN_PROGRESS"]);
-  assert.deepEqual([(await w.provider.ledger(unsent.orderId)).length, (await w.provider.ledger(sent.orderId)).length], [0, 1]);
+// What each upgrade is allowed to alter. Anything else that changes fails the test below.
+const altered = [
+  /^function .*caseward\.require_fence\(/, /^function .*caseward\.take_case\(cid text\)/, /^function .*caseward\.leave_case\(/, // 003: ownership now ends by itself
+];
+const expected = (rows: Record<string, unknown[]>) => {
+  const after = Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.map((x) => JSON.parse(x as string))]));
+  // 003 adds three empty columns and two tables, and every upgrade raises each case's ownership number so that older workers are shut out.
+  after["caseward.complaints"] = after["caseward.complaints"]!.map((c) => ({ ...c, owner_epoch: c.owner_epoch + 1, owner_until: null, owner_locked: false, owner_run: null }));
+  return { ...after, "caseward.runtime_leader": [{ epoch: 0, holder: null, only_row: true, until_real: "-infinity" }], "caseward.worker_runs": [] };
+};
+const parsed = (rows: Record<string, unknown[]>) => Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.map((x) => JSON.parse(x as string))]));
+const sorted = (rows: Record<string, unknown[]>) => Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.map((x) => JSON.stringify(Object.entries(x as object).sort())).sort()]));
 
-  const rows = await contents(w), rules = await structure(w);
-  for (const t of ["caseward.actions", "caseward.approvals", "caseward.evidence", "caseward.messages", "omega.omega_workflow_runs", "omega.omega_workflow_runs_checkpoints"]) assert.ok(rows[t]!.length > 0, `${t} must hold something, or this proves nothing`);
-  await prepareDatabase(w.adminUrl);
-  assert.deepEqual(await versions(w), current); assert.deepEqual(await contents(w), rows);
-  // An upgrade that alters or removes an existing rule must say so here
-  const after = new Set(await structure(w)); assert.deepEqual(rules.filter((line) => !after.has(line)), []);
+test("a real version 1 database with cases at every stage: every row survives, and unfinished cases finish with one refund", { skip: cannotRunHosted }, async () => {
+  const w = await versionOne();
+  try {
+    const { isAt, finish, exactlyOne } = steps(() => w), c = w.saved.cases;
+    assert.deepEqual(await Promise.all(Object.values(c).map((x) => w.status(x.id))), Object.values(c).map((x) => x.status));
+    assert.deepEqual([(await w.provider.ledger(c.unsent.orderId)).length, (await w.provider.ledger(c.sent.orderId)).length], [0, 1]);
+    const rows = await contents(w), rules = await structure(w);
+    for (const t of ["caseward.actions", "caseward.approvals", "caseward.evidence", "caseward.messages", "omega.omega_workflow_runs", "omega.omega_workflow_runs_checkpoints"]) assert.ok(rows[t]!.length > 0, `${t} must hold something, or this proves nothing`);
+    // An older worker is in the middle of a case when the upgrade arrives
+    const old = await openClient(w.workerUrl, "test"); const { epoch } = (await old.query("SELECT caseward.take_case($1) AS epoch", [c.open.id])).rows[0];
+    await old.query("SELECT set_config('caseward.fence', $1, false), set_config('search_path', 'caseward', false)", [`${epoch}:${c.open.id}`]);
+    const add = "UPDATE complaints SET failures = failures + 1 WHERE id = $1";
+    await old.query("BEGIN"); assert.equal(await refusedWith(old.query(add, [c.open.id])), "accepted"); await old.query("ROLLBACK");
+    rows["caseward.complaints"] = (await contents(w))["caseward.complaints"]!;
 
-  for (const c of [agreed, unsent, sent]) { await finish(c); await exactlyOne(c); }
-  for (const c of [open, investigating]) { const x = startWorker(w, c.id); await until("a proposal", isAt(c.id, "AWAITING_APPROVAL")); await x.stop(); }
-  for (const c of [waiting, open, investigating]) { await w.approve(c.id); await finish(c); await exactlyOne(c); }
-  assert.deepEqual([await w.status(person.id), await w.status(finished.id)], ["HUMAN_REVIEW", "RESOLVED"]);
-  assert.equal(await w.viewCase(w.web, "cu2", waiting.id), undefined); assert.ok(await w.viewCase(w.web, "cu1", waiting.id));
-}));
+    await prepareDatabase(w.adminUrl);
+    assert.deepEqual(await versions(w), current); assert.deepEqual(sorted(parsed(await contents(w))), sorted(expected(rows)));
+    const after = new Set(await structure(w)), gone = rules.filter((line) => !after.has(line));
+    assert.deepEqual(gone.filter((line) => !altered.some((a) => a.test(line))), []); assert.equal(gone.length, altered.length);
+
+    assert.equal(await refusedWith(old.query(add, [c.open.id])), "CW003", "it can't write to the case it held");
+    assert.equal(await refusedWith(old.query("SELECT caseward.take_case($1)", [c.agreed.id])), "42883", "or take another");
+    await old.end();
+
+    for (const x of [c.agreed, c.unsent, c.sent]) { await finish(x); await exactlyOne(x); }
+    for (const x of [c.open, c.investigating]) { const worker = startWorker(w, x.id); await until("a proposal", isAt(x.id, "AWAITING_APPROVAL")); await worker.stop(); }
+    for (const x of [c.waiting, c.open, c.investigating]) { await w.approve(x.id); await finish(x); await exactlyOne(x); }
+    assert.deepEqual([await w.status(c.person.id), await w.status(c.finished.id)], ["HUMAN_REVIEW", "RESOLVED"]);
+    assert.equal(await w.viewCase(w.web, "cu2", c.waiting.id), undefined); assert.ok(await w.viewCase(w.web, "cu1", c.waiting.id));
+  } finally { await w.close(); }
+});
 
 test("a new database and an upgraded one have the same structure and rules", async () => {
   const fresh = await world(); const a = await structure(fresh); assert.deepEqual(await versions(fresh), current); await fresh.close();
@@ -69,10 +89,10 @@ test("a new database and an upgraded one have the same structure and rules", asy
 describe("an upgrade that can't finish changes nothing", () => {
   const damage = "ALTER TABLE complaints ADD COLUMN extra int; DELETE FROM demo_clock; ";
   const unchanged = async (w: World, attempt: () => Promise<unknown>) => {
-    const c = await w.newCase(); await w.run(c.id); const rows = await contents(w), rules = await structure(w);
+    const c = await w.newCase(); const rows = await contents(w), rules = await structure(w);
     const error = await attempt().then(() => assert.fail("it must not succeed"), (e) => e);
     assert.deepEqual(await versions(w), [1]); assert.deepEqual(await contents(w), rows); assert.deepEqual(await structure(w), rules);
-    await prepareDatabase(w.adminUrl); assert.deepEqual(await versions(w), current); assert.equal(await w.status(c.id), "AWAITING_APPROVAL");
+    await prepareDatabase(w.adminUrl); assert.deepEqual(await versions(w), current); await w.run(c.id); assert.equal(await w.status(c.id), "AWAITING_APPROVAL");
     return error;
   };
   test("an error in the last of several upgrades", async () => withVersion1(async (w) => {
@@ -112,7 +132,9 @@ test("an older program refuses a newer database, and an altered upgrade is refus
 });
 
 test("released files are never edited, and a missing number is noticed", () => {
-  const fixed = { "schema.sql": "0b2b3b99a9eeb1112dd60ada2a6259683d24af011f39fe1f2b8d00631b095235", "upgrades/002-upgrade-history.sql": "fe61a6c9c361d52837cc71158053df86f8cf690cc0ab2a520dcb9430d3780f81" };
+  const fixed = { "schema.sql": "0b2b3b99a9eeb1112dd60ada2a6259683d24af011f39fe1f2b8d00631b095235", "upgrades/002-upgrade-history.sql": "fe61a6c9c361d52837cc71158053df86f8cf690cc0ab2a520dcb9430d3780f81",
+    "upgrades/003-supervision.sql": "e8377efce84ea0588366e47f716059e7121c979f02f3d6326c0692c491be4250" };
+  assert.equal(Object.keys(fixed).length, real.length + 1, "every released file must be listed here");
   for (const [file, expected] of Object.entries(fixed)) assert.equal(fingerprint(readFileSync(new URL(`../src/db/${file}`, import.meta.url), "utf8")), expected, `${file} was edited: add a new upgrade instead`);
   assert.equal(fingerprint("a\r\nb"), fingerprint("a\nb"));
   const folder = mkdtempSync(join(tmpdir(), "caseward-upgrades-"));

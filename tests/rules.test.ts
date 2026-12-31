@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type pg from "pg";
 import { codeOf } from "../src/db/connect.ts";
+import { programVersion } from "../src/db/upgrades.ts";
 import { prepareDatabase } from "../src/db/setup.ts";
 import { cannotRunHosted, world, type World } from "./helpers.ts";
 
@@ -32,11 +33,12 @@ async function attempt(who: Who, sql: string, values: unknown[] = [], holding?: 
   try {
     await client.query("BEGIN"); await client.query("SELECT set_config('search_path', 'caseward', true)");
     if (who.startsWith("web:")) await client.query("SELECT set_config('caseward.user_id', $1, true)", [who.slice(4)]);
-    if (holding) await client.query("SELECT set_config('caseward.fence', $1, true)", [`${epoch ?? (await w.one("SELECT owner_epoch FROM complaints WHERE id = $1", holding)).owner_epoch}:${holding}`]);
+    // Become the case's owner the way a real worker does. The rollback below undoes it.
+    if (holding) await client.query("SELECT set_config('caseward.fence', $1, true)", [`${epoch ?? (await client.query("SELECT take_case($1, $2, NULL, 60000) AS epoch", [holding, programVersion])).rows[0].epoch}:${holding}`]);
     else if (who === "worker") await client.query("SELECT set_config('caseward.fence', '', true)");
     await client.query(sql, values); await client.query("SET CONSTRAINTS ALL IMMEDIATE");
     return "accepted";
-  } catch (error) { return codeOf(error) ?? String(error); } finally { await client.query("ROLLBACK"); client.release(); }
+  } catch (error) { return codeOf(error) ?? String(error); } finally { await client.query("ROLLBACK"); await client.query("SELECT pg_advisory_unlock_all()"); client.release(); }
 }
 const NO_PERMISSION = "42501", DUPLICATE = "23505", BROKEN_RULE = "23514";
 const refuses = (name: string, code: string, who: Who, sql: string, values: () => unknown[] = () => [], holding?: () => string) => test(`${code === "accepted" ? "allows" : "refuses"}: ${name}`, async () => assert.equal(await attempt(who, sql, values(), holding?.()), code));

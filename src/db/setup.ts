@@ -16,7 +16,7 @@ export async function prepareDatabase(adminUrl: string, upgrades = loadUpgrades(
   try {
     // A password is set only when the login doesn't work yet. Setting it again, even to the same value, makes a connection pooler
     // such as Supabase's refuse the login until its saved copy expires.
-    for (const role of ["caseward_web", "caseward_worker"] as Role[]) {
+    for (const role of ["caseward_web", "caseward_worker", "caseward_supervisor"] as Role[]) {
       const { url, password } = loginFor(adminUrl, role); // hex, so safe to place in the statement
       const works = () => openClient(url, "caseward-setup").then((c) => c.end().then(() => true), () => false);
       for (let attempt = 0; !(await works()); attempt++) {
@@ -48,5 +48,5 @@ export async function prepareDatabase(adminUrl: string, upgrades = loadUpgrades(
   } finally {
     await admin.end();
   }
-  return { web: loginFor(adminUrl, "caseward_web").url, worker: loginFor(adminUrl, "caseward_worker").url };
+  return { web: loginFor(adminUrl, "caseward_web").url, worker: loginFor(adminUrl, "caseward_worker").url, supervisor: loginFor(adminUrl, "caseward_supervisor").url };
 }

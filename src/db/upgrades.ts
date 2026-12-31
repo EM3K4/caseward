@@ -18,6 +18,9 @@ export const loadUpgrades = (folder = new URL("upgrades/", import.meta.url)): Up
     return upgradeFrom(i + 2, name!, readFileSync(new URL(file, folder), "utf8"));
   });
 
+/** The database version this copy of the program is made for. */
+export const programVersion = 1 + loadUpgrades().length;
+
 /** Call inside a transaction that holds the setup lock. If anything fails, that transaction undoes all of it. */
 export async function applyUpgrades(admin: Db, upgrades: Upgrade[]) {
   const applied = (await admin.query("SELECT * FROM caseward.schema_version ORDER BY version")).rows as { version: number; fingerprint?: string | null }[];
@@ -38,4 +41,6 @@ export async function applyUpgrades(admin: Db, upgrades: Upgrade[]) {
       throw new Error(`upgrade ${u.version} (${u.name}) failed, so nothing was changed: ${(error as Error).message}`, { cause: error });
     }
   }
+  // A worker made for the old version may still hold a case. This shuts it out, and the version check stops it taking another.
+  if (version < needed) await admin.query("UPDATE caseward.complaints SET owner_epoch = owner_epoch + 1");
 }

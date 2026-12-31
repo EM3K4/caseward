@@ -1,6 +1,7 @@
 import { fork, type ChildProcess } from "node:child_process";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Options } from "../src/case/driver.ts";
 import type { Policy } from "../src/case/policy.ts";
@@ -8,6 +9,8 @@ import { openClient, openPool, codeOf } from "../src/db/connect.ts";
 import { prepareDatabase } from "../src/db/setup.ts";
 import type { Upgrade } from "../src/db/upgrades.ts";
 import { providerClient } from "../src/providers/client.ts";
+import type { Limits } from "../src/run/limits.ts";
+import { supervise, type Setup } from "../src/run/supervisor.ts";
 import * as people from "../src/record/people.ts";
 
 // The hosted check runs these same tests on the free hosted services: one shared database, few connections, and a tenth of a processor.
@@ -32,8 +35,9 @@ export const policy: Policy = {
 export const wrongAddress = { status: "DELIVERED", address: "Rose Garden, 560043" };
 
 // A failed test must not leave processes behind
-const children = new Set<ChildProcess>();
-const track = <T extends ChildProcess>(child: T) => { children.add(child); child.once("exit", () => children.delete(child)); return child; };
+const children = new Map<ChildProcess, string>(); // and the world each belongs to, as several run side by side
+const track = <T extends ChildProcess>(child: T, owner = "") => { children.set(child, owner); child.once("exit", () => children.delete(child)); return child; };
+process.on("exit", () => { for (const child of children.keys()) child.kill("SIGKILL"); });
 
 export async function startProvider(ledgerFile?: string) {
   const child = track(fork(fileURLToPath(new URL("../src/providers/simulated.ts", import.meta.url)), { execArgv: ["--no-warnings"], env: { PATH: process.env.PATH, ...(ledgerFile ? { LEDGER_FILE: ledgerFile } : {}) } }));
@@ -69,7 +73,7 @@ export async function world(custom: Partial<Policy> = {}, upgrades?: Upgrade[]) 
   const provider = await startProvider(), options: Options = { provider: provider.client, pollMs: 1, lookAgainMs: 1, leaseMs: 1_000 };
   let orders = 0;
   const self = {
-    ...people, admin, web, worker, provider, options, workerUrl: urls.worker, adminUrl: at.toString(),
+    ...people, admin, web, worker, provider, options, workerUrl: urls.worker, supervisorUrl: urls.supervisor, adminUrl: at.toString(),
     one: async (sql: string, ...values: unknown[]) => (await admin.query(sql, values)).rows[0],
     rows: async (sql: string, ...values: unknown[]) => (await admin.query(sql, values)).rows,
     /** A new order with these courier scans, and an open complaint about it. */
@@ -94,7 +98,7 @@ export async function world(custom: Partial<Policy> = {}, upgrades?: Upgrade[]) 
     toCustomer: async (id: string) => (await admin.query("SELECT body FROM caseward.messages WHERE complaint_id = $1 AND audience = 'customer' ORDER BY id", [id])).rows.map((r) => r.body as string),
     needsAttention: async (id: string) => ((await worker.query("SELECT 1 FROM caseward.attention WHERE id = $1", [id])).rowCount ?? 0) > 0,
     evidenceVersion: async (id: string) => (await admin.query("SELECT evidence_version FROM caseward.complaints WHERE id = $1", [id])).rows[0].evidence_version as string,
-    close: async () => { for (const child of children) child.kill("SIGKILL"); await Promise.allSettled([admin.end(), web.end(), worker.end()]); const c = await openClient(server, "test"); if (hosted) await clear(c); else await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await c.end(); },
+    close: async () => { self.provider.child.kill("SIGKILL"); for (const [child, owner] of children) if (owner === urls.worker) child.kill("SIGKILL"); await Promise.allSettled([admin.end(), web.end(), worker.end()]); const c = await openClient(server, "test"); if (hosted) await clear(c); else await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await c.end(); },
   };
   return self;
 }
@@ -107,11 +111,11 @@ export const refusedWith = async (work: Promise<unknown>) => { try { await work;
 const elsewhere = `data:text/javascript,${encodeURIComponent('import os from "node:os"; import { syncBuiltinESMExports } from "node:module"; os.hostname = () => "another-machine"; syncBuiltinESMExports();')}`;
 
 /** A real, separate worker process for one case. */
-export function startWorker(w: { workerUrl: string; provider: { url: string } }, caseId: string | undefined, o: { killAt?: string; pauseAt?: string; pollMs?: number; otherMachine?: boolean } = {}) {
+export function startWorker(w: { workerUrl: string; provider: { url: string } }, caseId: string | undefined, o: { killAt?: string; pauseAt?: string; pollMs?: number; otherMachine?: boolean; limits?: Partial<Limits> } = {}) {
   const child: ChildProcess = track(fork(fileURLToPath(new URL("../src/case/worker.ts", import.meta.url)), {
     silent: true, execArgv: ["--no-warnings", "--optimize-for-size", ...(o.otherMachine ? ["--import", elsewhere] : [])],
-    env: { PATH: process.env.PATH, DATABASE_URL: w.workerUrl, PROVIDER_URL: w.provider.url, WORKER_POLL_MS: String(o.pollMs ?? 50), WORKER_TEST_LOG: "1", ...(caseId ? { WORKER_ONLY_CASE: caseId } : {}), ...(o.killAt ? { WORKER_TEST_KILL_AT: o.killAt } : {}), ...(o.pauseAt ? { WORKER_TEST_PAUSE_AT: o.pauseAt } : {}) },
-  }));
+    env: { PATH: process.env.PATH, DATABASE_URL: w.workerUrl, PROVIDER_URL: w.provider.url, WORKER_POLL_MS: String(o.pollMs ?? 50), WORKER_TEST_LOG: "1", ...(o.limits ? { WORKER_LIMITS: JSON.stringify(o.limits) } : {}), ...(caseId ? { WORKER_ONLY_CASE: caseId } : {}), ...(o.killAt ? { WORKER_TEST_KILL_AT: o.killAt } : {}), ...(o.pauseAt ? { WORKER_TEST_PAUSE_AT: o.pauseAt } : {}) },
+  }), w.workerUrl);
   let output = "";
   child.stdout!.on("data", (d) => { output += d; }); child.stderr!.on("data", (d) => { output += d; });
   const exited = new Promise<string>((r) => { const late = setTimeout(() => r("still running after 25 s"), 25_000 * patience); child.once("exit", (code, signal) => { clearTimeout(late); r(signal ?? String(code)); }); });
@@ -121,6 +125,30 @@ export async function until(what: string, check: () => Promise<unknown> | unknow
   for (const start = Date.now(); Date.now() - start < ms; await new Promise((r) => setTimeout(r, 40))) if (await check()) return;
   throw new Error(`waited ${ms / 1000} s, but never: ${what}`);
 }
+
+/** The contract's limits, scaled down so that a test takes seconds. Their order and proportions are what matter. */
+export const quick: Partial<Limits> = Object.fromEntries(Object.entries({ startup: 25_000, heartbeat: 200, silence: 1_500, lease: 3_000, renew: 500, database: 1_000, work: 2_500, grace: 600, check: 100, standby: 200, healthy: 60_000 }).map(([k, v]) => [k, v * patience]).concat([["retry", [100, 200, 300, 400]], ["restart", [50, 100, 200, 400]]] as any));
+
+/** A supervisor inside the test program, with a real worker process. Change env and the next worker gets it. */
+export function startSupervisor(w: { supervisorUrl: string; workerUrl: string; provider: { url: string } }, o: Partial<Setup> & { env?: Record<string, string> } = {}) {
+  const env: Record<string, string> = { PATH: process.env.PATH!, DATABASE_URL: w.workerUrl, PROVIDER_URL: w.provider.url, WORKER_POLL_MS: "50", WORKER_TEST_LOG: "1", ...o.env };
+  const log: string[] = []; let output = "";
+  const s = supervise({ supervisorUrl: w.supervisorUrl, limits: quick, log: (line) => log.push(line), output: (text) => { output += text; }, ...o, workerEnv: env });
+  return { ...s, env, log, output: () => output, points: () => [...output.matchAll(/^@(.+)$/gm)].map((m) => m[1]!), active: () => until(`an active worker; so far:\n${log.join("\n")}\n${output.slice(-600)}\n`, () => s.status().state === "ACTIVE", 30_000 * patience) };
+}
+/** The whole program, as `npm start` runs it: its own process, with its worker inside. */
+export function startProgram(w: { adminUrl: string; provider: { url: string } }, o: { limits?: Partial<Limits>; flags?: string[] } = {}) {
+  const child = track(fork(fileURLToPath(new URL("../src/run/start.ts", import.meta.url)), {
+    silent: true, execArgv: o.flags ?? ["--no-warnings", "--optimize-for-size", "--disable-sigusr1"],
+    env: { PATH: process.env.PATH, DATABASE_URL: w.adminUrl, PROVIDER_URL: w.provider.url, PORT: "0", WORKER_POLL_MS: "50", CASEWARD_LIMITS: JSON.stringify(o.limits ?? quick), NOT_FOR_THE_WORKER: "SYNTHETIC-SECRET" },
+  }));
+  let output = ""; child.stdout!.on("data", (d) => { output += d; }); child.stderr!.on("data", (d) => { output += d; });
+  const exited = new Promise<string>((r) => child.once("exit", (code, signal) => r(signal ?? String(code))));
+  const health = async () => { const url = /http:\S+/.exec(output)?.[0]; return url ? (await fetch(url, { signal: AbortSignal.timeout(2_000 * patience) })).json() as Promise<any> : undefined; };
+  return { child, exited, output: () => output, health, active: () => until(`an active program; so far:\n${output}`, async () => (await health())?.work.state === "ACTIVE", 30_000 * patience) };
+}
+/** Whether a process exists and hasn't ended. */
+export const alive = (pid: number) => { try { process.kill(pid, 0); return process.platform !== "linux" || !/\) [ZX]/.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
 
 /** Steps the kill tests share. */
 export const steps = (w: () => World) => {

@@ -14,8 +14,13 @@ const settings = (raw: string) => {
   return { connectionString: url.toString(), connectionTimeoutMillis: 15_000, ...(local ? {} : { ssl: { rejectUnauthorized: true, ca: certificate(url.hostname) } }) };
 };
 
-export const openPool = (url: string, name: string, max = 4) => {
-  const pool = new pg.Pool({ ...settings(url), max, application_name: name });
+/** With a limit, a database operation that takes longer fails, and its connection is closed rather than reused. */
+export const openPool = (url: string, name: string, max = 4, limitMs?: number) => {
+  const pool = new pg.Pool({ ...settings(url), max, application_name: name, ...(limitMs ? { connectionTimeoutMillis: limitMs, query_timeout: limitMs } : {}) });
+  if (limitMs) pool.on("connect", (client: any) => {
+    const query = client.query.bind(client);
+    client.query = (...args: unknown[]) => { const answer = query(...args); answer?.catch?.((error: Error) => { if (error.message === "Query read timeout") client.connection.stream.destroy(); }); return answer; };
+  });
   // A dropped connection must never stop the process. An idle one is replaced on next use; one in use makes its next query fail,
   // which the caller handles. Without the second line, a drop between two queries would crash the worker.
   pool.on("error", () => {});
@@ -30,7 +35,7 @@ export const openClient = async (url: string, name: string) => {
   return client;
 };
 
-export type Role = "caseward_web" | "caseward_worker";
+export type Role = "caseward_web" | "caseward_worker" | "caseward_supervisor";
 
 // Each limited login's password is derived from the owner's, so it never has to be stored anywhere.
 export const loginFor = (adminUrl: string, role: Role) => {
@@ -56,8 +61,8 @@ export const inTransaction = async <T>(client: pg.ClientBase, work: () => Promis
   }
 };
 
-// Reasons the database refuses something. Matches the codes listed at the top of schema.sql.
-export const refusal = { newEvidence: "CW001", notAuthorised: "CW002", outdatedWorker: "CW003", notAllowed: "CW004" } as const;
+// Reasons the database refuses something. Matches the codes listed at the top of schema.sql and in upgrades/003.
+export const refusal = { newEvidence: "CW001", notAuthorised: "CW002", outdatedWorker: "CW003", notAllowed: "CW004", wrongVersion: "CW005" } as const;
 export const codeOf = (error: unknown): string | undefined => {
   for (let e = error as any, depth = 0; e && depth < 6; e = e.cause, depth++) {
     if (typeof e.code === "string" && /^[0-9A-Z]{5}$/.test(e.code)) return e.code;

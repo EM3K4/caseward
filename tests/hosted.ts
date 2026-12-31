@@ -8,7 +8,7 @@ import { openClient } from "../src/db/connect.ts";
 
 const { DATABASE_URL, PORT = "10000", PATH, CHECK_REF = "local copy" } = process.env;
 if (!DATABASE_URL) { console.error("DATABASE_URL is needed"); process.exit(1); }
-const files = ["rules", "upgrades", "journey", "recovery", "workers", "random-kills"], lines: string[] = [], started = Date.now();
+const files = ["watch", "rules", "upgrades", "journey", "recovery", "workers", "supervisor", "takeover", "protection", "random-kills"], lines: string[] = [], started = Date.now();
 let state = "running";
 const seconds = () => Math.round((Date.now() - started) / 1000);
 const memory = () => { try { const [now, limit] = ["memory.peak", "memory.max"].map((f) => Number(readFileSync(`/sys/fs/cgroup/${f}`, "utf8")) / 1048576); return limit! <= 1024 ? `${Math.round(now!)} of ${limit} MB at most` : "not measurable here"; } catch { return "not measurable here"; } };

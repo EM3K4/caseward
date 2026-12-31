@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { openClient, openPool } from "../src/db/connect.ts";
-import { cannotRunHosted, parallel, refusedWith, startProvider, startWorker, steps, until, world, wrongAddress, type World } from "./helpers.ts";
+import { programVersion } from "../src/db/upgrades.ts";
+import { cannotRunHosted, parallel, quick, refusedWith, startProvider, startWorker, steps, until, world, wrongAddress, type World } from "./helpers.ts";
 
 let w: World;
 before(async () => { w = await world(); });
@@ -52,6 +53,20 @@ describe("one refund, wherever the worker is killed", { concurrency: parallel },
   });
 });
 
+describe("owning a case lasts a limited time", () => {
+  test("an owner whose time ran out can't write or renew, even if nobody has taken over", async () => {
+    const c = await w.newCase(), db = await openClient(w.workerUrl, "test"), write = () => refusedWith(db.query("UPDATE caseward.complaints SET failures = 0 WHERE id = $1", [c.id])), renew = async () => (await db.query("SELECT caseward.renew_case($1, 1500) AS mine", [c.id])).rows[0].mine;
+    const { epoch } = (await db.query("SELECT caseward.take_case($1, $2, NULL, 1500) AS epoch", [c.id, programVersion])).rows[0]; await db.query("SELECT set_config('caseward.fence', $1, false)", [`${epoch}:${c.id}`]);
+    assert.equal(await write(), "accepted"); assert.equal(await renew(), true); await new Promise((r) => setTimeout(r, 1_700));
+    assert.equal(await write(), "CW003"); assert.equal(await renew(), false); assert.equal((await w.one("SELECT owner_epoch FROM complaints WHERE id = $1", c.id)).owner_epoch, epoch, "nobody else took it"); await db.end();
+  });
+  test("a hung worker that nobody watches loses its case, though it is alive and connected", async () => {
+    const c = await w.newCase(), hung = startWorker(w, c.id, { pauseAt: "courier-read", limits: { ...quick, work: 1_500 } });
+    await until("it to hang", () => hung.points().at(-1) === "courier-read"); const other = startWorker(w, c.id);
+    await until("another worker to finish the step", async () => (await w.status(c.id)) === "AWAITING_APPROVAL"); assert.equal(hung.child.exitCode ?? hung.child.signalCode, null, "it is still running"); await other.stop(); await hung.stop();
+  });
+});
+
 describe("faults outside the worker", () => {
   test("Omega's tables refuse an outdated worker, and a worker holding no case", async () => {
     const c = await w.newCase(); await w.run(c.id);
@@ -60,7 +75,9 @@ describe("faults outside the worker", () => {
     assert.equal(await touch(), "CW003");
     await db.query("SELECT set_config('caseward.fence', $1, false)", [`0:${c.id}`]); assert.equal(await touch(), "CW003");
     const { owner_epoch } = await w.one("SELECT owner_epoch FROM complaints WHERE id = $1", c.id);
-    await db.query("SELECT set_config('caseward.fence', $1, false)", [`${owner_epoch}:${c.id}`]); assert.equal(await touch(), "accepted");
+    await db.query("SELECT set_config('caseward.fence', $1, false)", [`${owner_epoch}:${c.id}`]); assert.equal(await touch(), "CW003"); // it handed the case back
+    const { epoch } = (await db.query("SELECT caseward.take_case($1, $2, NULL, 60000) AS epoch", [c.id, programVersion])).rows[0];
+    await db.query("SELECT set_config('caseward.fence', $1, false)", [`${epoch}:${c.id}`]); assert.equal(await touch(), "accepted");
     await db.end();
   });
   test("the refund happens but the reply is lost", async () => {

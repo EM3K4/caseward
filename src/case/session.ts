@@ -1,6 +1,8 @@
 // One worker holding one case. Every write it makes carries its ownership number, and the database refuses an outdated one.
 import type pg from "pg";
-import { inTransaction, type Db } from "../db/connect.ts";
+import { codeOf, inTransaction, refusal, type Db } from "../db/connect.ts";
+import { programVersion } from "../db/upgrades.ts";
+import { overdue, progress } from "./stage.ts";
 
 export type Case = {
   id: string; order_id: string; customer_id: string; business_id: string; customer_words: string; status: string; round: number;
@@ -18,17 +20,19 @@ export type Session = {
   release: () => Promise<void>;
 };
 
-export async function takeCase(pool: pg.Pool, caseId: string): Promise<Session | undefined> {
+export type Owner = { run?: string; leaseMs?: number; onLost?: () => void };
+
+export async function takeCase(pool: pg.Pool, caseId: string, { run, leaseMs = 30_000, onLost }: Owner = {}): Promise<Session | undefined> {
   const lock = await pool.connect();
-  let epoch: string | null = null;
+  let epoch: string | null = null, renewed = performance.now();
   try {
-    epoch = (await lock.query("SELECT caseward.take_case($1) AS epoch", [caseId])).rows[0].epoch;
+    epoch = (await lock.query("SELECT caseward.take_case($1, $2, $3, $4) AS epoch", [caseId, programVersion, run ?? null, leaseMs])).rows[0].epoch;
   } catch (error) {
     lock.release(true);
     throw error;
   }
   if (epoch === null) { lock.release(); return undefined; }
-  // If this connection drops, another worker may take the case. The ownership number then stops us.
+  // If this connection drops, or our time as owner runs out, another worker may take the case. The ownership number then stops us.
 
   const connect = async () => {
     const client = await pool.connect();
@@ -44,24 +48,49 @@ export async function takeCase(pool: pg.Pool, caseId: string): Promise<Session |
     const client = await connect();
     try { return await work(client); } finally { client.release(); }
   };
+  const db: Db = { query: (text, values) => using((client) => client.query(text, values)) };
+
+  // Renew while the work is on time. A step past its deadline stops renewing, so a hung worker loses its case even if nothing is watching it.
+  let renewing = false;
+  const lost = () => { clearInterval(timer); onLost?.(); };
+  const timer = setInterval(async () => {
+    if (renewing) return;
+    const asked = performance.now();
+    if (overdue()) { if (asked - renewed >= leaseMs) lost(); return; }
+    renewing = true;
+    try { if ((await db.query("SELECT caseward.renew_case($1, $2) AS mine", [caseId, leaseMs])).rows[0].mine) renewed = asked; else lost(); } catch (error) {
+      if (codeOf(error) === refusal.outdatedWorker || performance.now() - renewed >= leaseMs) lost();
+    } finally { renewing = false; }
+  }, leaseMs / 3);
+
   return {
-    caseId, epoch, connect,
-    db: { query: (text, values) => using((client) => client.query(text, values)) },
-    change: (work) => using((client) => inTransaction(client, async () => {
-      const current = (await client.query<Case>("SELECT * FROM complaints WHERE id = $1 FOR NO KEY UPDATE", [caseId])).rows[0]!;
-      return work(client, current);
-    })),
+    caseId, epoch, connect, db,
+    change: async (work) => {
+      let moved = false;
+      const result = await using((client) => inTransaction(client, async () => {
+        const current = (await client.query<Case>("SELECT * FROM complaints WHERE id = $1 FOR NO KEY UPDATE", [caseId])).rows[0]!;
+        try { return await work(client, current); } finally { moved = changed.delete(client); }
+      }));
+      if (moved) progress(); // only now is it saved
+      return result;
+    },
     release: async () => {
-      try { await lock.query("SELECT caseward.leave_case($1)", [caseId]); lock.release(); } catch { lock.release(true); }
+      clearInterval(timer);
+      await db.query("SELECT caseward.leave_case($1)", [caseId]).catch(() => {}); // if this fails, the case frees itself
+      try { await lock.query("SELECT pg_advisory_unlock(hashtextextended('caseward:' || $1, 0))", [caseId]); lock.release(); } catch { lock.release(true); }
     },
   };
 }
+
+// Connections whose current transaction moved the case on. Retries, notes and repeated looks don't count.
+const changed = new WeakSet<object>();
+export const lasting = (db: Db) => { changed.add(db); };
 
 /** Test hook: names the exact moments where a crash matters. Does nothing in normal running. */
 export let reached: (point: string) => Promise<void> = async () => {};
 export const onReached = (hook: typeof reached) => { reached = hook; };
 
-export const moveTo = (db: Db, caseId: string, status: string) => db.query("UPDATE complaints SET status = $2 WHERE id = $1", [caseId, status]);
+export const moveTo = (db: Db, caseId: string, status: string) => { lasting(db); return db.query("UPDATE complaints SET status = $2 WHERE id = $1", [caseId, status]); };
 
 type Claim = { claim: string; stage: "fact" | "approved" | "executed" | "verified"; evidence?: string; approval?: string; action?: string };
 /** Saves a message once. The same key never produces a second message, however many times a step is repeated. */
@@ -74,8 +103,11 @@ export async function say(db: Db, caseId: string, audience: "customer" | "staff"
 export const note = (db: Db, caseId: string, what: string, detail: object = {}) =>
   db.query("INSERT INTO complaint_events (complaint_id, actor, what, detail, at_demo) VALUES ($1, 'worker', $2, $3, demo_now())", [caseId, what, detail]);
 
-export const addEvidence = async (db: Db, caseId: string, source: string, outcome: "returned" | "not_found" | "unavailable", payload: unknown): Promise<string> =>
-  (await db.query("INSERT INTO evidence (complaint_id, source, source_kind, outcome, payload) VALUES ($1, $2, 'simulated', $3, $4) RETURNING id", [caseId, source, outcome, JSON.stringify(payload)])).rows[0].id;
+export const addEvidence = async (db: Db, caseId: string, source: string, outcome: "returned" | "not_found" | "unavailable", payload: unknown): Promise<string> => {
+  const saved = (await db.query("INSERT INTO evidence (complaint_id, source, source_kind, outcome, payload) VALUES ($1, $2, 'simulated', $3, $4) RETURNING id, material", [caseId, source, outcome, JSON.stringify(payload)])).rows[0];
+  if (saved.material) lasting(db); // reading the same thing again isn't progress
+  return saved.id;
+};
 
 /** Identifies the current stretch in this status, so repeating a step is recognised and a genuinely new pass is not. */
 export const passOf = async (db: Db, caseId: string): Promise<string> =>

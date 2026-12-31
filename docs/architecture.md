@@ -39,7 +39,7 @@ CASEWARD takes a complaint that a parcel marked delivered never arrived. It inve
 | Worker | Runs one Omega workflow per complaint | Approve anything **[tested as database permissions]** |
 | Postgres | Single source of truth | |
 | Simulated providers | Separate process, own ledger | Be shown as real integrations |
-| Supervisor | Starts the worker, offers the judge's Kill control | Restart it silently during that demo |
+| Supervisor, in the web server's process | Starts one worker, watches it, replaces it after it has ended **[tested]**; offers the judge's Kill control **[design]** | Read a complaint **[tested as database permissions]**; replace a worker without a trace: the case's history says one was lost **[tested]** |
 
 **What CASEWARD is for.** The vision is five kinds of complaint: missing deliveries, late or stuck orders, cancellations and refunds, address changes, and general order support. This version builds **one, missing delivery**, all the way through. The other four are not built and will not be shown as working.
 

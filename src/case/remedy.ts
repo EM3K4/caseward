@@ -4,7 +4,7 @@
 import { ProviderRejected, ProviderUnreachable, type Provider, type ProviderRecord } from "../providers/client.ts";
 import { codeOf, refusal, type Db } from "../db/connect.ts";
 import { describe } from "./investigate.ts";
-import { addEvidence, businessName, moveTo, passOf, reached, say, type Case, type Session } from "./session.ts";
+import { addEvidence, businessName, lasting, moveTo, passOf, reached, say, type Case, type Session } from "./session.ts";
 
 export type Action = { action_key: string; provider_key: string; complaint_id: string; order_id: string; round: number; proposal_id: string; kind: string; amount: string | null; status: string; provider_ref: string | null };
 
@@ -12,7 +12,7 @@ export const currentAction = async (db: Db, caseId: string): Promise<Action | un
   (await db.query<Action>("SELECT a.* FROM actions a JOIN complaints c ON c.id = a.complaint_id AND c.round = a.round WHERE a.complaint_id = $1 ORDER BY a.proposal_id DESC LIMIT 1", [caseId])).rows[0];
 export const unsettled = (a?: Action) => a !== undefined && ["SENDING", "UNKNOWN", "CONFIRMED"].includes(a.status);
 
-const setStatus = (db: Db, a: Action, status: string, ref?: string) => db.query("UPDATE actions SET status = $2, provider_ref = coalesce($3, provider_ref) WHERE action_key = $1", [a.action_key, status, ref ?? null]);
+const setStatus = (db: Db, a: Action, status: string, ref?: string) => { lasting(db); return db.query("UPDATE actions SET status = $2, provider_ref = coalesce($3, provider_ref) WHERE action_key = $1", [a.action_key, status, ref ?? null]); };
 const logAttempt = (db: Db, a: Action, what: "send" | "lookup", result: string) => db.query("INSERT INTO action_attempts (action_key, what, result) VALUES ($1, $2, $3)", [a.action_key, what, result]);
 const wording = async (db: Db, a: Action) => describe(a.kind, a.amount, (await db.query("SELECT currency FROM orders WHERE id = $1", [a.order_id])).rows[0].currency);
 
