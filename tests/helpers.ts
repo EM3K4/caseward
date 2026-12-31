@@ -1,0 +1,132 @@
+import { fork, type ChildProcess } from "node:child_process";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { handleCase, type Options } from "../src/case/driver.ts";
+import type { Policy } from "../src/case/policy.ts";
+import { openClient, openPool, codeOf } from "../src/db/connect.ts";
+import { prepareDatabase } from "../src/db/setup.ts";
+import { providerClient } from "../src/providers/client.ts";
+import * as people from "../src/record/people.ts";
+
+// The hosted check runs these same tests on the free hosted services: one shared database, few connections, and a tenth of a processor.
+const hosted = process.env.TEST_HOSTED === "1", patience = hosted ? 8 : 1;
+export const parallel = hosted ? 1 : 4;
+export const cannotRunHosted = hosted ? "needs a database administrator, which the hosted service doesn't give us" : false;
+const TEMPORARY = "Temporary: created by CASEWARD's hosted check";
+
+export const policy: Policy = {
+  auto: { courier_trace: {} },
+  rules: [
+    { id: "trace-lost", when: ["trace_lost"], then: "refund" },
+    { id: "code-used", when: ["otp_verified"], then: "human_review" },
+    { id: "neighbour", when: ["left_with_someone", "customer_answered"], then: "refund" },
+    { id: "ask-neighbour", when: ["left_with_someone"], then: "ask_customer", question: "The courier says they left it with someone. Did you check with them?" },
+    { id: "wrong-address", when: ["address_mismatch"], then: "refund" },
+    { id: "still-moving", when: ["not_delivered_yet"], then: "courier_trace" },
+  ],
+  follow_up: { remind_after_hours: 24, escalate_after_hours: 72, settle_within_hours: 72, confirm_within_hours: 168 },
+};
+export const wrongAddress = { status: "DELIVERED", address: "Rose Garden, 560043" };
+
+// A failed test must not leave processes behind
+const children = new Set<ChildProcess>();
+const track = <T extends ChildProcess>(child: T) => { children.add(child); child.once("exit", () => children.delete(child)); return child; };
+
+export async function startProvider(ledgerFile?: string) {
+  const child = track(fork(fileURLToPath(new URL("../src/providers/simulated.ts", import.meta.url)), { execArgv: ["--no-warnings"], env: { PATH: process.env.PATH, ...(ledgerFile ? { LEDGER_FILE: ledgerFile } : {}) } }));
+  const port = await new Promise<number>((r) => child.once("message", (m: any) => r(m.port)));
+  const url = `http://127.0.0.1:${port}`;
+  const control = async (path: string, body?: unknown): Promise<any> => (await fetch(`${url}/control/${path}`, body ? { method: "POST", body: JSON.stringify(body) } : {})).json();
+  return { url, child, client: providerClient(url, 2_000 * patience), control, mode: (m: object) => control("mode", m), ledger: async (orderId: string) => (await control("ledger")).entries.filter((e: any) => e.orderId === orderId), stop: () => child.kill() };
+}
+
+export async function world(custom: Partial<Policy> = {}) {
+  const server = process.env.TEST_DATABASE_URL;
+  if (!server) throw new Error("run the tests with: npm test");
+  const name = `caseward_test_${randomBytes(4).toString("hex")}`, at = new URL(server);
+  const root = await openClient(server, "test");
+  const clear = async (client: typeof root) => {
+    // Only ever removes a record this check made and marked itself
+    const found = (await client.query("SELECT obj_description(oid, 'pg_namespace') AS mark FROM pg_namespace WHERE nspname = 'caseward'")).rows[0];
+    if (found && found.mark !== TEMPORARY) throw new Error("this database already holds a CASEWARD record that isn't a test, so the check won't touch it");
+    if (found) await client.query("DROP SCHEMA caseward, omega CASCADE");
+  };
+  if (hosted) await clear(root); else { await root.query(`CREATE DATABASE ${name}`); at.pathname = `/${name}`; }
+  const urls = await prepareDatabase(at.toString());
+  if (hosted) await root.query(`COMMENT ON SCHEMA caseward IS '${TEMPORARY.replace("'", "''")}'`);
+  await root.end();
+  const admin = openPool(at.toString(), "test-admin", hosted ? 2 : 4), web = openPool(urls.web, "test-web", hosted ? 2 : 4), worker = openPool(urls.worker, "test-worker", hosted ? 4 : 8);
+  admin.on("connect", (c) => { void c.query("SET search_path = caseward"); });
+  const contents = { ...policy, ...custom };
+  await admin.query(`INSERT INTO caseward.businesses VALUES ('b1', 'Shop One'), ('b2', 'Shop Two')`);
+  await admin.query(`INSERT INTO caseward.users (id, display_name, role, business_id, business_role) VALUES
+    ('cu1', 'Customer One', 'customer', NULL, NULL), ('cu2', 'Customer Two', 'customer', NULL, NULL), ('j', 'Judge', 'judge', NULL, NULL),
+    ('m1', 'Manager One', 'business', 'b1', 'manager'), ('s1', 'Staff One', 'business', 'b1', 'staff'), ('m2', 'Manager Two', 'business', 'b2', 'manager')`);
+  await people.publishPolicy(web, "m1", "b1", contents); await people.publishPolicy(web, "m2", "b2", contents);
+  const provider = await startProvider(), options: Options = { provider: provider.client, pollMs: 1, lookAgainMs: 1, leaseMs: 1_000 };
+  let orders = 0;
+  const self = {
+    ...people, admin, web, worker, provider, options, workerUrl: urls.worker, adminUrl: at.toString(),
+    one: async (sql: string, ...values: unknown[]) => (await admin.query(sql, values)).rows[0],
+    rows: async (sql: string, ...values: unknown[]) => (await admin.query(sql, values)).rows,
+    /** A new order with these courier scans, and an open complaint about it. */
+    newCase: async (scans: unknown = wrongAddress, customer = "cu1", business = "b1") => {
+      const orderId = `O-${++orders}`;
+      await admin.query("INSERT INTO caseward.orders (id, business_id, customer_id, item, amount, currency, ship_to) VALUES ($1, $2, $3, 'Kettle', 1499, 'INR', 'Flat 4B, Rose Court, 560034')", [orderId, business, customer]);
+      if (scans) await provider.control("scans", { orderId, scans });
+      return { orderId, id: await people.openComplaint(web, customer, orderId, "It says delivered but I never got it") };
+    },
+    run: (id: string, extra: Partial<Options> = {}) => handleCase(worker, id, { ...options, ...extra }),
+    status: async (id: string) => (await admin.query("SELECT status FROM caseward.complaints WHERE id = $1", [id])).rows[0].status as string,
+    proposal: async (id: string) => (await admin.query("SELECT * FROM caseward.proposals WHERE complaint_id = $1 ORDER BY id DESC LIMIT 1", [id])).rows[0],
+    action: async (id: string) => (await admin.query("SELECT * FROM caseward.actions WHERE complaint_id = $1 ORDER BY proposal_id DESC LIMIT 1", [id])).rows[0],
+    approve: async (id: string, who = "m1") => people.decideProposal(web, who, (await self.proposal(id)).id, "approved", "Wrong address on the courier's record"),
+    toCustomer: async (id: string) => (await admin.query("SELECT body FROM caseward.messages WHERE complaint_id = $1 AND audience = 'customer' ORDER BY id", [id])).rows.map((r) => r.body as string),
+    needsAttention: async (id: string) => ((await worker.query("SELECT 1 FROM caseward.attention WHERE id = $1", [id])).rowCount ?? 0) > 0,
+    evidenceVersion: async (id: string) => (await admin.query("SELECT evidence_version FROM caseward.complaints WHERE id = $1", [id])).rows[0].evidence_version as string,
+    close: async () => { for (const child of children) child.kill("SIGKILL"); await Promise.allSettled([admin.end(), web.end(), worker.end()]); const c = await openClient(server, "test"); if (hosted) await clear(c); else await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`); await c.end(); },
+  };
+  return self;
+}
+export type World = Awaited<ReturnType<typeof world>>;
+
+/** The code the database refused with, or "accepted". */
+export const refusedWith = async (work: Promise<unknown>) => { try { await work; return "accepted"; } catch (error) { return codeOf(error) ?? (error as Error).message; } };
+
+/** A real, separate worker process for one case. */
+export function startWorker(w: { workerUrl: string; provider: { url: string } }, caseId: string | undefined, o: { killAt?: string; pauseAt?: string; pollMs?: number } = {}) {
+  const child: ChildProcess = track(fork(fileURLToPath(new URL("../src/case/worker.ts", import.meta.url)), {
+    silent: true, execArgv: ["--no-warnings"],
+    env: { PATH: process.env.PATH, DATABASE_URL: w.workerUrl, PROVIDER_URL: w.provider.url, WORKER_POLL_MS: String(o.pollMs ?? 50), WORKER_TEST_LOG: "1", ...(caseId ? { WORKER_ONLY_CASE: caseId } : {}), ...(o.killAt ? { WORKER_TEST_KILL_AT: o.killAt } : {}), ...(o.pauseAt ? { WORKER_TEST_PAUSE_AT: o.pauseAt } : {}) },
+  }));
+  let output = "";
+  child.stdout!.on("data", (d) => { output += d; }); child.stderr!.on("data", (d) => { output += d; });
+  const exited = new Promise<string>((r) => { const late = setTimeout(() => r("still running after 25 s"), 25_000 * patience); child.once("exit", (code, signal) => { clearTimeout(late); r(signal ?? String(code)); }); });
+  return { child, exited, output: () => output, points: () => [...output.matchAll(/^@(.+)$/gm)].map((m) => m[1]!), stop: async () => { child.kill("SIGKILL"); await exited; } };
+}
+export async function until(what: string, check: () => Promise<unknown> | unknown, ms = 20_000 * patience) {
+  for (const start = Date.now(); Date.now() - start < ms; await new Promise((r) => setTimeout(r, 40))) if (await check()) return;
+  throw new Error(`waited ${ms / 1000} s, but never: ${what}`);
+}
+
+/** Steps the kill tests share. */
+export const steps = (w: () => World) => {
+  const approved = async () => { const c = await w().newCase(); await w().run(c.id); await w().approve(c.id); return c; };
+  const isAt = (id: string, status: string) => async () => (await w().status(id)) === status;
+  const finish = async (c: { id: string; orderId: string }) => {
+    const worker = startWorker(w(), c.id);
+    try {
+      await until("a confirmed action", isAt(c.id, "FOLLOWING_UP"));
+      await w().provider.control("settle", { orderId: c.orderId });
+      await until("a verified outcome", isAt(c.id, "AWAITING_CUSTOMER"));
+    } finally { await worker.stop(); }
+  };
+  const exactlyOne = async (c: { id: string; orderId: string }) => {
+    assert.equal((await w().provider.ledger(c.orderId)).length, 1, "the provider's ledger must hold one refund");
+    const keys = (await w().rows("SELECT dedupe_key FROM messages WHERE complaint_id = $1", c.id)).map((m) => m.dedupe_key);
+    assert.equal(new Set(keys).size, keys.length);
+    assert.equal((await w().rows("SELECT 1 FROM messages WHERE complaint_id = $1 AND body LIKE '%as complete%'", c.id)).length, 1, "the customer is told once");
+  };
+  return { approved, isAt, finish, exactlyOne };
+};

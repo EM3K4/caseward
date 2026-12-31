@@ -1,0 +1,38 @@
+// Runs the tests on the hosted services, one file at a time, and shows the results on a plain page. A test deployment, not the application.
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+
+const { DATABASE_URL, PORT = "10000", PATH, CHECK_REF = "local copy" } = process.env;
+if (!DATABASE_URL) { console.error("DATABASE_URL is needed"); process.exit(1); }
+const files = ["rules", "journey", "recovery", "random-kills"], lines: string[] = [], started = Date.now();
+let state = "running";
+const seconds = () => Math.round((Date.now() - started) / 1000);
+const memory = () => { try { const [now, limit] = ["memory.peak", "memory.max"].map((f) => Number(readFileSync(`/sys/fs/cgroup/${f}`, "utf8")) / 1048576); return limit! <= 1024 ? `${Math.round(now!)} of ${limit} MB at most` : "not measurable here"; } catch { return "not measurable here"; } };
+const say = (line: string) => { lines.push(line); console.log(line); };
+const plain = (text: string) => stripVTControlCharacters(text).replace(/postgres(ql)?:\/\/\S+/g, "[url]").replace(/\b[\w.-]+\.(supabase\.(com|co)|render\.com)\b/g, "[host]");
+
+createServer((request, response) => {
+  if (request.url === "/health") return response.end("ok");
+  response.setHeader("content-type", "text/plain; charset=utf-8");
+  response.end(`CASEWARD: milestone 1 checks on the hosted database\nTest deployment, not the application. Shops, couriers and refunds are simulated, and the AI is scripted.\nCode: ${CHECK_REF}\nState: ${state}, ${seconds()} s\n\n${lines.join("\n")}\n`);
+}).listen(Number(PORT), "0.0.0.0");
+
+let failed = false;
+for (const file of files) {
+  say(`== ${file}`);
+  const child = spawn(process.execPath, ["--no-warnings", "--test-reporter=spec", `tests/${file}.test.ts`], { cwd: join(import.meta.dirname, ".."), env: { PATH, TEST_DATABASE_URL: DATABASE_URL, TEST_HOSTED: "1" } });
+  let rest = "";
+  child.stdout.on("data", (d) => {
+    const parts = (rest + plain(String(d))).split("\n"); rest = parts.pop()!;
+    for (const line of parts) if (/^\s*(✔|✖|﹣|ℹ (pass|fail|skipped|cases|last))/.test(line) || /Error: |^\s+[+-] /.test(line)) say(line);
+  });
+  child.stderr.on("data", (d) => { const text = plain(String(d)); if (!/TERMINATION NOTICE/.test(text)) say(text.trim().slice(0, 300)); });
+  const code = await new Promise((r) => child.once("exit", (c, signal) => r(c ?? signal)));
+  if (code !== 0) { failed = true; say(`${file} ended with ${code}`); }
+}
+say(`Memory: ${memory()}`);
+state = failed ? "FINISHED WITH FAILURES" : "FINISHED, ALL PASSED";
+say(`${state} after ${seconds()} s`);

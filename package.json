@@ -1,0 +1,14 @@
+{
+  "name": "caseward",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Complaint resolution on one shared record. A conversation ending doesn't mean a complaint is resolved.",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "check": "tsc",
+    "test": "node --no-warnings tests/run.mjs"
+  },
+  "dependencies": { "@future-agi/omega-core": "1.17.2", "pg": "8.23.1" },
+  "devDependencies": { "@types/node": "22.19.1", "@types/pg": "8.15.6", "embedded-postgres": "18.7.0-beta.19", "typescript": "5.9.3" }
+}

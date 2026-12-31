@@ -1,5 +1,7 @@
 // CASEWARD milestone 0 probe. Starts the web page and the Omega worker as separate processes, kills the worker once on purpose, records what happened.
 // Only this process holds the database owner login; only the worker is given the Future AGI keys.
+// With CHECK_REF set to a commit, this free service runs that commit's milestone tests instead. See run-commit-check.mjs.
+if (process.env.CHECK_REF) await import("./run-commit-check.mjs");
 import { fork } from "node:child_process"; import { randomBytes } from "node:crypto"; import { readFileSync } from "node:fs"; import { pool, loginAs, safe } from "./connect.mjs";
 const E = process.env, booted = Date.now(); if (!E.DATABASE_URL) { console.error("DATABASE_URL is not set"); process.exit(1); }
 const db = pool(E.DATABASE_URL, "caseward-setup", 2); const boot = `boot-${booted.toString(36)}`;
