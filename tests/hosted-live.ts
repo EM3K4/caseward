@@ -5,7 +5,7 @@ import { fork, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { loginFor, openPool } from "../src/db/connect.ts";
+import { loginFor, openClient, openPool } from "../src/db/connect.ts";
 import { programVersion } from "../src/db/upgrades.ts";
 import * as people from "../src/record/people.ts";
 import { living } from "../src/run/leftovers.ts";
@@ -18,11 +18,19 @@ const until = async (what: string, check: () => Promise<unknown>, ms = 240_000) 
 const admin = openPool(url, "live-check", 2), one = async (sql: string, ...v: unknown[]) => (await admin.query(sql, v)).rows[0], web = openPool(loginFor(url, "caseward_web").url, "live-check", 1);
 const idle = (state: string) => { say(state); createServer((_, r) => r.end(`${state}\n`)).listen(Number(PORT), "0.0.0.0"); return new Promise<never>(() => {}); };
 
-const exists = (await one("SELECT to_regclass('caseward.complaints') IS NOT NULL AS yes")).yes;
+let exists = (await one("SELECT to_regclass('caseward.complaints') IS NOT NULL AS yes")).yes;
 if (exists && (await one("SELECT obj_description(oid, 'pg_namespace') AS mark FROM pg_namespace WHERE nspname = 'caseward'")).mark !== TEMPORARY) await idle("STOPPED: this database holds a CASEWARD record that isn't a test. Nothing was touched");
 const state = async () => ((await one("SELECT obj_description('caseward.worker_runs'::regclass) AS s"))?.s ?? "") as string, remember = (s: string) => admin.query(`COMMENT ON TABLE caseward.worker_runs IS '${s}'`);
 const before = exists ? await state() : "", boot = exists ? Number(/start (\d+)/.exec(before)?.[1] ?? 0) + 1 : 1;
 if (/finished|failed/.test(before)) await idle(`LIVE CHECK ALREADY ENDED: ${before}`);
+if (!/^start \d+/.test(before)) {
+  // An earlier test run may still be using this database, in the container this one replaces. Answer the platform, wait for that run to stop, then clear what it left.
+  const waiting = createServer((_, r) => r.end("waiting for an earlier check to stop\n")).listen(Number(PORT), "0.0.0.0"), turn = await openClient(url, "hosted-check");
+  say("waiting for any earlier check to stop"); while (!(await turn.query("SELECT pg_try_advisory_lock(hashtextextended('caseward:hosted-check', 0)) AS mine")).rows[0].mine) await sleep(2_000);
+  const mark = (await turn.query("SELECT obj_description(oid, 'pg_namespace') AS mark FROM pg_namespace WHERE nspname = 'caseward'")).rows[0]?.mark;
+  if (mark === TEMPORARY) { await turn.query("DROP SCHEMA caseward, omega CASCADE"); say("cleared the earlier check's temporary record"); } else if (mark !== undefined) throw new Error("this record isn't a test");
+  exists = false; await turn.end(); waiting.closeAllConnections(); await new Promise((r) => waiting.close(r));
+}
 say(`start ${boot}, code ${CHECK_REF}, database version this program is made for: ${programVersion}`);
 
 const simulator = fork(join(import.meta.dirname, "../src/providers/simulated.ts"), { execArgv: ["--no-warnings"], env: { PATH } });
@@ -34,7 +42,7 @@ let app: ChildProcess, ending = false;
 const start = () => { app = spawn(process.execPath, ["--no-warnings", "--optimize-for-size", "--disable-sigusr1", "src/run/start.ts"], { cwd: join(import.meta.dirname, ".."), stdio: "inherit", env: { PATH, DATABASE_URL: url, PROVIDER_URL: provider, PORT, HOST: "0.0.0.0" } }); };
 const health = async () => (await (await fetch(`http://127.0.0.1:${PORT}/health`, { signal: AbortSignal.timeout(5_000) })).json()).work;
 const stopApp = () => new Promise<void>((r) => { if (app.exitCode !== null || app.signalCode) return r(); app.once("exit", (c, s) => { say(`the program ended with ${s ?? c}`); r(); }); app.kill("SIGTERM"); });
-process.on("SIGTERM", async () => { if (ending) return; ending = true; say("the platform asked this container to stop"); await stopApp(); say(`stopped cleanly. Memory: ${memory()}`); process.exit(0); });
+process.on("SIGTERM", async () => { if (ending) process.exit(0); ending = true; say("the platform asked this container to stop"); await stopApp(); say(`stopped cleanly. Memory: ${memory()}`); process.exit(0); });
 const workerPid = async () => (await living([(await one("SELECT token FROM caseward.worker_runs ORDER BY id DESC LIMIT 1")).token]))[0];
 const status = async (id: string) => (await one("SELECT status FROM caseward.complaints WHERE id = $1", id)).status as string, isAt = (id: string, s: string) => async () => (await status(id)) === s;
 const open = async (n: number) => { const orderId = `LIVE-${n}`; await admin.query("INSERT INTO caseward.orders (id, business_id, customer_id, item, amount, currency, ship_to) VALUES ($1, 'b1', 'cu1', 'Kettle', 1499, 'INR', 'Flat 4B, Rose Court, 560034')", [orderId]); await control("scans", { orderId, scans: wrongAddress }); return { orderId, id: await people.openComplaint(web, "cu1", orderId, "It says delivered but I never got it") }; };
@@ -65,6 +73,6 @@ try {
   }
   if (boot >= 3) {
     const c = await open(boot + 1); say("case opened while two containers may be running"); await until("this container to lead", async () => (await health()).state === "ACTIVE", 600_000); say("this container leads now");
-    await until("a proposal", isAt(c.id, "AWAITING_APPROVAL")); await approve(c.id); await finish(c); say(`case ${boot + 1} finished with one refund`); await report(); say(`Memory: ${memory()}`); await remember(`start ${boot} finished`); say("LIVE CHECK FINISHED, ALL PASSED");
+    await until("a proposal", isAt(c.id, "AWAITING_APPROVAL")); await approve(c.id); await finish(c); say(`case ${boot + 1} finished with one refund`); await report(); say(`Memory: ${memory()}`); await remember(`start ${boot} finished`); ending = true; await stopApp(); await idle("LIVE CHECK FINISHED, ALL PASSED");
   }
-} catch (error) { say(`LIVE CHECK FAILED: ${(error as Error).message.replace(/postgres(ql)?:\/\/\S+/g, "[url]")}`); await report().catch(() => {}); await remember(`start ${boot} failed`).catch(() => {}); }
+} catch (error) { say(`LIVE CHECK FAILED: ${(error as Error).message.replace(/postgres(ql)?:\/\/\S+/g, "[url]")}`); await report().catch(() => {}); await remember(`start ${boot} failed`).catch(() => {}); ending = true; await stopApp(); await idle("LIVE CHECK ENDED WITH A FAILURE"); }
