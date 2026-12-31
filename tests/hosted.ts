@@ -20,6 +20,9 @@ createServer((request, response) => {
   response.end(`CASEWARD: milestone 1 checks on the hosted database\nTest deployment, not the application. Shops, couriers and refunds are simulated, and the AI is scripted.\nCode: ${CHECK_REF}\nState: ${state}, ${seconds()} s\n\n${lines.join("\n")}\n`);
 }).listen(Number(PORT), "0.0.0.0");
 
+// Render's free plan sleeps after 15 minutes without a visitor. Visit ourselves, only while the tests run.
+const { RENDER_EXTERNAL_URL } = process.env, awake = RENDER_EXTERNAL_URL ? setInterval(() => void fetch(`${RENDER_EXTERNAL_URL}/health`).catch(() => {}), 300_000) : undefined;
+
 let failed = false;
 for (const file of files) {
   say(`== ${file}`);
@@ -27,12 +30,13 @@ for (const file of files) {
   let rest = "";
   child.stdout.on("data", (d) => {
     const parts = (rest + plain(String(d))).split("\n"); rest = parts.pop()!;
-    for (const line of parts) if (/^\s*(✔|✖|﹣|ℹ (pass|fail|skipped|cases|last))/.test(line) || /Error: |^\s+[+-] /.test(line)) say(line);
+    for (const line of parts) if (/^\s*(✔|✖|﹣|ℹ (pass|fail|skipped|cases|last))/.test(line) || /Error\b.*: |^\s+[+-] |sent before|never:/.test(line)) say(line);
   });
   child.stderr.on("data", (d) => { const text = plain(String(d)); if (!/TERMINATION NOTICE/.test(text)) say(text.trim().slice(0, 300)); });
   const code = await new Promise((r) => child.once("exit", (c, signal) => r(c ?? signal)));
   if (code !== 0) { failed = true; say(`${file} ended with ${code}`); }
 }
+clearInterval(awake);
 say(`Memory: ${memory()}`);
 state = failed ? "FINISHED WITH FAILURES" : "FINISHED, ALL PASSED";
 say(`${state} after ${seconds()} s`);

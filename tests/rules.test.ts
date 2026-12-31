@@ -38,7 +38,7 @@ async function attempt(who: Who, sql: string, values: unknown[] = [], holding?: 
   } catch (error) { return codeOf(error) ?? String(error); } finally { await client.query("ROLLBACK"); client.release(); }
 }
 const NO_PERMISSION = "42501", DUPLICATE = "23505", BROKEN_RULE = "23514";
-const refuses = (name: string, code: string, who: Who, sql: string, values: () => unknown[] = () => [], holding?: () => string) => test(`refuses: ${name}`, async () => assert.equal(await attempt(who, sql, values(), holding?.()), code));
+const refuses = (name: string, code: string, who: Who, sql: string, values: () => unknown[] = () => [], holding?: () => string) => test(`${code === "accepted" ? "allows" : "refuses"}: ${name}`, async () => assert.equal(await attempt(who, sql, values(), holding?.()), code));
 const allows = (name: string, who: Who, sql: string, values: () => unknown[] = () => [], holding?: () => string) => refuses(name, "accepted", who, sql, values, holding);
 const move = "UPDATE complaints SET status = $2 WHERE id = $1";
 

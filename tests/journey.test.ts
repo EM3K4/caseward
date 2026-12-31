@@ -1,7 +1,7 @@
 // The whole missing-delivery journey, and the four rules the owner added for milestone 1.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { policy, refusedWith, world, type World } from "./helpers.ts";
+import { moment, policy, refusedWith, world, type World } from "./helpers.ts";
 
 let w: World;
 before(async () => { w = await world(); });
@@ -59,7 +59,7 @@ describe("1. new evidence cancels an approval", () => {
     let sent = 0, stopped = 0;
     for (let i = 0; i < 25; i++) {
       const c = await w.newCase(); await w.run(c.id); await w.approve(c.id);
-      await Promise.all([w.run(c.id), new Promise((r) => setTimeout(r, i * 4)).then(() => w.customerReply(w.web, "cu1", c.id, `late news ${i}`))]);
+      await Promise.all([w.run(c.id), moment(i * 4).then(() => w.customerReply(w.web, "cu1", c.id, `late news ${i}`))]);
       const n = (await w.provider.ledger(c.orderId)).length;
       const { before } = await w.one(`SELECT EXISTS (SELECT 1 FROM complaint_events s WHERE s.complaint_id = $1 AND s.what = 'action' AND s.detail->>'status' = 'SENDING'
         AND s.id > (SELECT max(id) FROM complaint_events WHERE complaint_id = $1 AND what = 'approved')) AS before`, c.id);

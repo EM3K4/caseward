@@ -11,6 +11,7 @@ import * as people from "../src/record/people.ts";
 
 // The hosted check runs these same tests on the free hosted services: one shared database, few connections, and a tenth of a processor.
 const hosted = process.env.TEST_HOSTED === "1", patience = hosted ? 8 : 1;
+export const moment = (ms: number) => new Promise((r) => setTimeout(r, ms * patience)); // spread to suit the speed of the machine
 export const parallel = hosted ? 1 : 4;
 export const cannotRunHosted = hosted ? "needs a database administrator, which the hosted service doesn't give us" : false;
 const TEMPORARY = "Temporary: created by CASEWARD's hosted check";
