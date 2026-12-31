@@ -5,6 +5,5 @@ const dir = join(import.meta.dirname, ".data", ref); mkdirSync(dir, { recursive:
 const r = await fetch(`https://codeload.github.com/EM3K4/caseward/tar.gz/${ref}`); if (!r.ok) { console.error(`could not fetch the commit: ${r.status}`); process.exit(1); }
 writeFileSync(join(dir, "code.tgz"), Buffer.from(await r.arrayBuffer()));
 await new Promise((ok, no) => spawn("tar", ["xzf", "code.tgz", "--strip-components=1"], { cwd: dir, stdio: "inherit" }).on("exit", (c) => (c === 0 ? ok() : no(new Error("could not unpack")))));
-const child = spawn(process.execPath, ["--no-warnings", "tests/hosted.ts"], { cwd: dir, stdio: "inherit", env: process.env });
-for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => child.kill(s));
-process.exit(await new Promise((ok) => child.on("exit", (c) => ok(c ?? 1))));
+await import(join(dir, "tests/hosted.ts")); // in this same process: the free plan has little memory
+await new Promise(() => {});

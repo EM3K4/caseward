@@ -1,10 +1,16 @@
 // Prepares a database for CASEWARD: limited logins, the shared record, and Omega's own tables. Safe to run at every start.
 // Must finish before any worker starts. Only this step uses the database owner's login.
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { PostgresWorkflowRunStore } from "@future-agi/omega-core";
-import { inTransaction, loginFor, openClient, openPool, type Role } from "./connect.ts";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { inTransaction, loginFor, openClient, type Role } from "./connect.ts";
 
 const SCHEMA_VERSION = 1;
+
+const createOmegaTable = (adminUrl: string) =>
+  promisify(execFile)(process.execPath, ["--no-warnings", fileURLToPath(new URL("omega-tables.ts", import.meta.url))], { env: { PATH: process.env.PATH, DATABASE_CA: process.env.DATABASE_CA, DATABASE_URL: adminUrl } })
+    .catch(() => { throw new Error("Omega's tables could not be created"); }); // the original error could contain the login
 
 export async function prepareDatabase(adminUrl: string) {
   const admin = await openClient(adminUrl, "caseward-setup");
@@ -33,9 +39,7 @@ export async function prepareDatabase(adminUrl: string) {
     });
 
     // Omega creates its own main table. Its checkpoint table is copied from version 1.17.2, because workers are not allowed to create tables.
-    const pool = openPool(adminUrl, "caseward-setup", 1);
-    await new PostgresWorkflowRunStore({ client: pool, connect: () => pool.connect(), schema: "omega" }).listByThread("setup", { limit: 1 });
-    await pool.end();
+    if (!(await admin.query("SELECT to_regclass('omega.omega_workflow_runs') IS NOT NULL AS yes")).rows[0].yes) await createOmegaTable(adminUrl);
     await inTransaction(admin, async () => {
       await admin.query("SELECT pg_advisory_xact_lock(hashtextextended('caseward:setup', 0))");
       await admin.query("CREATE TABLE IF NOT EXISTS omega.omega_workflow_runs_checkpoints (run_id text NOT NULL, seq integer NOT NULL, checkpoint_id text NOT NULL, payload jsonb NOT NULL, PRIMARY KEY (run_id, seq))");

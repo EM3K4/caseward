@@ -2,7 +2,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { handleCase, type Options } from "../src/case/driver.ts";
+import type { Options } from "../src/case/driver.ts";
 import type { Policy } from "../src/case/policy.ts";
 import { openClient, openPool, codeOf } from "../src/db/connect.ts";
 import { prepareDatabase } from "../src/db/setup.ts";
@@ -80,6 +80,7 @@ export async function world(custom: Partial<Policy> = {}) {
     },
     /** One attempt at the case. A worker killed a moment ago can still hold its claim for a few milliseconds, so wait for that, as a real worker does. */
     run: async (id: string, extra: Partial<Options> = {}) => {
+      const { handleCase } = await import("../src/case/driver.ts"); // loads Omega, so only when a test needs it
       for (const start = Date.now(); ; await new Promise((r) => setTimeout(r, 50))) {
         const result = await handleCase(worker, id, { ...options, ...extra });
         if (result !== "busy" || Date.now() - start > 5_000 * patience) return result;
