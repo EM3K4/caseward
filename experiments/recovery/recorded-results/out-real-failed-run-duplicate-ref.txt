@@ -1,0 +1,12 @@
+(node:14571) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:14603) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+┌─────────┬────────────────────────┬───────┬─────────────────┬──────────────┬───────────────┬─────────────┬───────────────────────┐
+│ (index) │ interrupted at         │ kills │ refund requests │ refunds made │ case finished │ as expected │ end                   │
+├─────────┼────────────────────────┼───────┼─────────────────┼──────────────┼───────────────┼─────────────┼───────────────────────┤
+│ 0       │ 'during-investigation' │ 1     │ 1               │ 1            │ false         │ false       │ '{"status":"failed"}' │
+│ 1       │ 'provider-committed'   │ 1     │ 1               │ 1            │ false         │ false       │ '{"status":"failed"}' │
+└─────────┴────────────────────────┴───────┴─────────────────┴──────────────┴───────────────┴─────────────┴───────────────────────┘
+REAL MODEL groq:openai/gpt-oss-120b | node v22.24.0 | 2 cases, 2 SIGKILLs, 2 unexpected | 16.0 s
+SYNCHRONOUS TERMINATION NOTICE: When explicitly exiting the process via process.exit or via a parent process, asynchronous tasks in your exitHooks will not run. Either remove these tasks, use gracefulExit() instead of process.exit(), or ensure your parent process sends a SIGINT to the process running this code.

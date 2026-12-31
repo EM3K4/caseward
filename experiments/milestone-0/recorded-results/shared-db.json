@@ -1,0 +1,67 @@
+{
+ "at": "2026-12-31T01:40:28.882Z",
+ "postgres": "PostgreSQL 18.7 on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 7.5.0-3ubuntu1~18.04) 7.5.0, 64-bit",
+ "node": "v22.24.0",
+ "checks": [
+  {
+   "ok": true,
+   "name": "web server and worker are connected to one server at the same time",
+   "why": "web process 22396, worker process 22409, connections caseward-web=1, caseward-worker=2"
+  },
+  {
+   "ok": true,
+   "name": "one database instance, one data folder",
+   "why": "instance 7725276980470613866"
+  },
+  {
+   "ok": true,
+   "name": "case opened by the web server is processed by the worker, and the web server sees the result",
+   "why": ""
+  },
+  {
+   "ok": true,
+   "name": "400 simultaneous updates from two processes, none lost",
+   "why": "counter 400"
+  },
+  {
+   "ok": true,
+   "name": "worker killed after the refund: web server still sees the case, and the next worker does not refund twice",
+   "why": "web saw SENDING, refund requests 1"
+  },
+  {
+   "ok": true,
+   "name": "web server killed and restarted: record intact",
+   "why": ""
+  },
+  {
+   "ok": true,
+   "name": "full stop and restart: same instance, and the waiting case resumes and finishes",
+   "why": "{\"status\":\"succeeded\",\"output\":{\"settled"
+  },
+  {
+   "ok": true,
+   "name": "database server killed while saving: every confirmed save is still there",
+   "why": "confirmed 1743, found 1743"
+  },
+  {
+   "ok": true,
+   "name": "web server reported the outage and reconnected by itself",
+   "why": "during outage: ECONNREFUSED"
+  },
+  {
+   "ok": true,
+   "name": "case interrupted earlier still finishes after the database crash, with one refund",
+   "why": ""
+  },
+  {
+   "ok": true,
+   "name": "launcher killed: the next start joins the running database and does not create another",
+   "why": ""
+  },
+  {
+   "ok": true,
+   "name": "PostgreSQL itself refuses a second server on the same data folder",
+   "why": ""
+  }
+ ]
+}

@@ -1,0 +1,7 @@
+{
+  "name": "caseward-recovery-experiment", "private": true, "type": "module",
+  "description": "Kills a worker at named points and checks that a case still finishes with exactly one refund. Standalone experiment, not application code.",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": { "recovery": "node run.mjs", "schema": "node schema/on-embedded.mjs", "recovery:random": "node run.mjs --random", "recovery:real-model": "node run.mjs --real-model" },
+  "dependencies": { "@future-agi/omega-core": "1.17.2", "embedded-postgres": "18.7.0-beta.19", "pg": "8.23.1" }
+}

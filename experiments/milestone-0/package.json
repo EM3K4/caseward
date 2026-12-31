@@ -1,0 +1,8 @@
+{
+  "name": "caseward-milestone-0", "private": true, "type": "module",
+  "description": "Milestone 0 integration probe for CASEWARD. Not the application.",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": { "prove:shared-db": "node prove-shared-db.mjs", "probe:local": "node local.mjs", "start": "node supervisor.mjs" },
+  "dependencies": { "@future-agi/omega-core": "1.17.2", "pg": "8.23.1" },
+  "devDependencies": { "embedded-postgres": "18.7.0-beta.19" }
+}

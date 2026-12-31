@@ -1,0 +1,26 @@
+┌─────────┬───────────────────────────────────────────────┬───────┬─────────────────┬──────────────┬───────────────┬─────────────┐
+│ (index) │ interrupted at                                │ kills │ refund requests │ refunds made │ case finished │ as expected │
+├─────────┼───────────────────────────────────────────────┼───────┼─────────────────┼──────────────┼───────────────┼─────────────┤
+│ 0       │ 'after-intent'                                │ 1     │ 1               │ 1            │ true          │ true        │
+│ 1       │ 'after-intent'                                │ 1     │ 1               │ 1            │ true          │ true        │
+│ 2       │ 'after-provider-reply'                        │ 1     │ 1               │ 1            │ true          │ true        │
+│ 3       │ 'after-provider-reply'                        │ 1     │ 1               │ 1            │ true          │ true        │
+│ 4       │ 'after-result-recorded'                       │ 1     │ 1               │ 1            │ true          │ true        │
+│ 5       │ 'after-result-recorded'                       │ 1     │ 1               │ 1            │ true          │ true        │
+│ 6       │ 'after-sending-mark'                          │ 1     │ 1               │ 1            │ true          │ true        │
+│ 7       │ 'after-sending-mark'                          │ 1     │ 1               │ 1            │ true          │ true        │
+│ 8       │ 'before-intent'                               │ 1     │ 1               │ 1            │ true          │ true        │
+│ 9       │ 'before-intent'                               │ 1     │ 1               │ 1            │ true          │ true        │
+│ 10      │ 'CONTROL: provider-committed, blind retry'    │ 1     │ 2               │ 2            │ true          │ true        │
+│ 11      │ 'during-investigation'                        │ 1     │ 1               │ 1            │ true          │ true        │
+│ 12      │ 'during-investigation'                        │ 1     │ 1               │ 1            │ true          │ true        │
+│ 13      │ 'during-verification'                         │ 1     │ 1               │ 1            │ true          │ true        │
+│ 14      │ 'during-verification'                         │ 1     │ 1               │ 1            │ true          │ true        │
+│ 15      │ 'provider-committed'                          │ 1     │ 1               │ 1            │ true          │ true        │
+│ 16      │ 'provider-committed'                          │ 1     │ 1               │ 1            │ true          │ true        │
+│ 17      │ 'provider-committed, lookup down on recovery' │ 1     │ 1               │ 1            │ true          │ true        │
+│ 18      │ 'provider-committed, provider ignores keys'   │ 1     │ 1               │ 1            │ true          │ true        │
+│ 19      │ 'provider-committed, then again in recovery'  │ 2     │ 1               │ 1            │ true          │ true        │
+└─────────┴───────────────────────────────────────────────┴───────┴─────────────────┴──────────────┴───────────────┴─────────────┘
+SCRIPTED MODEL (not an LLM) | node v22.24.0 | 20 cases, 21 SIGKILLs, 0 unexpected | 28.7 s
+SYNCHRONOUS TERMINATION NOTICE: When explicitly exiting the process via process.exit or via a parent process, asynchronous tasks in your exitHooks will not run. Either remove these tasks, use gracefulExit() instead of process.exit(), or ensure your parent process sends a SIGINT to the process running this code.

@@ -1,0 +1,14 @@
+pass  Database connection  [18.7]
+pass  Data kept from earlier starts  [0 earlier start(s) on record]
+pass  Separate logins for web and worker created  [least privilege]
+pass  Session lock works between connections  [first true, second false, freed true after 0.0 s]
+pass  Worker login is limited  [42501: permission denied for schema m0]
+FAIL  Future AGI accepted the investigation trace  [HTTP 401, 401]
+pass  Worker reached a waiting case, then was killed  [waiting after 1.8 s]
+FAIL  Future AGI accepted the resumed trace  [HTTP 401]
+FAIL  Project visible when read back from Future AGI  [HTTP 401]
+pass  New worker finished the case with one refund  [finished, 31.5 s from start of the new worker, refund step ran 1 time(s)]
+FAIL  Memory  [all processes peak 607 MB; container peak 1792 MB; free limit 512 MB]
+pass  Finished  [33 s after start]
+page: 9 pass, 4 fail; keys on page: false
+SYNCHRONOUS TERMINATION NOTICE: When explicitly exiting the process via process.exit or via a parent process, asynchronous tasks in your exitHooks will not run. Either remove these tasks, use gracefulExit() instead of process.exit(), or ensure your parent process sends a SIGINT to the process running this code.

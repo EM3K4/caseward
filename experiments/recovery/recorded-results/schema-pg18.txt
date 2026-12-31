@@ -1,0 +1,54 @@
+pass  blocks: second open complaint for one order  [duplicate key value violates unique constraint "one_open_complaint"]
+pass  blocks: skipping straight from OPEN to RESOLVED  [transition OPEN -> RESOLVED not allowed]
+pass  allows: OPEN to INVESTIGATING
+pass  blocks: established finding with no evidence  [established finding needs evidence from the same complaint]
+pass  blocks: editing evidence  [evidence is append-only]
+pass  blocks: refund with no permission in the policy  [policy does not permit refund without approval]
+pass  blocks: refund above that business's own limit  [policy does not permit refund without approval]
+pass  allows: refund inside that business's own limit
+pass  allows: courier trace the policy permits
+pass  blocks: approval by another business  [approvals must come from a user of that business]
+pass  blocks: approval by the customer  [approvals must come from a user of that business]
+pass  blocks: the worker (AI side) approving  [permission denied for table approvals]
+pass  allows: approval by the right business
+pass  blocks: using an approval for a different amount  [approval does not cover this action]
+pass  allows: the approved refund
+pass  blocks: same action key twice  [duplicate key value violates unique constraint "actions_pkey"]
+pass  blocks: replacement on top of a refund  [duplicate key value violates unique constraint "one_live_remedy"]
+pass  blocks: saying 'refunded' while only approved  [claim says done, but the action is not confirmed]
+pass  blocks: claim citing another customer's evidence  [claim cites evidence from another complaint]
+pass  blocks: jumping from INTENDED to CONFIRMED  [action INTENDED -> CONFIRMED not allowed]
+pass  allows: INTENDED to SENDING
+pass  blocks: CONFIRMED with no provider reference  [new row for relation "actions" violates check constraint "actions_check2"]
+pass  allows: CONFIRMED with a provider reference
+pass  blocks: saying 'money received' before it settles  [claim says verified, but the action is not settled]
+pass  allows: moving to FOLLOWING_UP
+pass  blocks: asking the customer to confirm before verification  [AWAITING_CUSTOMER needs a verified outcome]
+pass  blocks: promise marked kept with no evidence  [new row for relation "commitments" violates check constraint "commitments_check"]
+pass  allows: SETTLED, then asking the customer
+pass  blocks: RESOLVED while the customer is silent  [RESOLVED needs customer confirmation]
+pass  allows: UNCONFIRMED while the customer is silent
+pass  allows: RESOLVED after the customer confirms
+pass  blocks: same provider notice twice  [duplicate key value violates unique constraint "inbox_events_pkey"]
+pass  blocks: demo clock behind real time  [new row for relation "demo_clock" violates check constraint "demo_clock_ahead_by_check"]
+pass  blocks: the web server creating a refund  [permission denied for table actions]
+pass  blocks: the web server reading Omega's tables  [permission denied for schema omega]
+pass  customer sees only their own complaint
+pass  business sees only its own complaints
+pass  nobody signed in sees nothing
+pass  private business evidence hidden from the customer
+pass  blocks: web server writing a message as the agent  [new row violates row-level security policy for table "messages"]
+pass  blocks: web server faking courier evidence  [new row violates row-level security policy for table "evidence"]
+pass  blocks: approving in a colleague's name  [new row violates row-level security policy for table "approvals"]
+pass  blocks: complaint about someone else's order  [order does not belong to this customer]
+pass  blocks: another customer confirming the fix  [confirmation must come from the customer, for the current round]
+pass  allows: reopening
+pass  blocks: closing a reopened case on the old proof  [AWAITING_CUSTOMER needs a verified outcome]
+pass  every status change audited, in order  [INVESTIGATING > AWAITING_APPROVAL > ACTION_IN_PROGRESS > FOLLOWING_UP > AWAITING_CUSTOMER > UNCONFIRMED > RESOLVED > REOPENED > INVESTIGATING > ACTION_IN_PROGRESS > FOLLOWING_UP]
+pass  second worker refused while the first holds the case
+pass  second worker takes over after the lock connection drops  [epoch 1 -> 2]
+pass  blocks: first worker, still alive, sending the refund  [stale worker: epoch 1 but current is 2]
+pass  allows: the new owner sending it
+
+18.7: 51 passed, 0 failed
+SYNCHRONOUS TERMINATION NOTICE: When explicitly exiting the process via process.exit or via a parent process, asynchronous tasks in your exitHooks will not run. Either remove these tasks, use gracefulExit() instead of process.exit(), or ensure your parent process sends a SIGINT to the process running this code.

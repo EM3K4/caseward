@@ -1,0 +1,14 @@
+pass  Database connection  [16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)]
+pass  Data kept from earlier starts  [0 earlier start(s) on record]
+pass  Separate logins for web and worker created  [least privilege]
+pass  Session lock works between connections  [first true, second false, freed true after 0.0 s]
+pass  Worker login is limited  [42501: permission denied for schema m0]
+pass  Future AGI accepted the investigation trace  [HTTP 200, 200]
+pass  Worker reached a waiting case, then was killed  [waiting after 28.3 s]
+pass  Future AGI accepted the resumed trace  [HTTP 200]
+pass  Project visible when read back from Future AGI  [HTTP 200]
+pass  New worker finished the case with one refund  [finished, 24.9 s from start of the new worker, refund step ran 1 time(s)]
+FAIL  Memory  [all processes peak 288 MB; container peak 1792 MB; free limit 512 MB]
+pass  Finished  [79 s after start]
+page: 12 pass, 1 fail; keys on page: false
+group peak 186 MB, limit hits 0
