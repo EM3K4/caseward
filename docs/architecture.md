@@ -97,7 +97,7 @@ Rules the database enforces, whatever the application or AI does:
 | Only a manager may decide on a refund | Approve as staff, another business, the customer or the judge |
 | A case keeps the policy it was opened under | Publish a new policy while a case is open; edit the saved copy |
 | A case can't wait on the business without a reminder clock running | Let the business stay silent |
-| An outdated worker can't write to the record or to Omega's checkpoints | Wake a frozen worker after another took its case |
+| An outdated worker can't write to the record or to Omega's checkpoints | Let a cut-off worker carry on after another took its case, on the same machine and on another |
 | `RESOLVED` needs a verified outcome and customer confirmation | Resolve while the customer is silent |
 | A reopened case can't close on old proof | Reuse the first round's refund |
 | An established fact needs evidence from the same case | Save one without any |

@@ -17,7 +17,7 @@ git clone https://github.com/EM3K4/caseward.git
 cd caseward && npm ci && npm test
 ```
 
-This starts a temporary PostgreSQL 18 server, runs everything in about a minute, and removes the server. To use your own test server instead, set `TEST_DATABASE_URL` to a login that can create databases and roles.
+This starts a temporary PostgreSQL 18 server, runs everything in one to two minutes, and removes the server. To use your own test server instead, set `TEST_DATABASE_URL` to a login that can create databases and roles.
 
 ## Where things are
 

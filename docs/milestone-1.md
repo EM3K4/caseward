@@ -19,17 +19,30 @@
 | Business doesn't respond | A reminder clock starts whenever a case waits on the business. Reminder, then escalation to managers, with the customer told each time | Silence for 25 and 73 simulated hours; a ten-day jump; no refund sent in either |
 | Policy saved per case | The policy's version, full contents and a fingerprint are copied when the complaint opens. The copy can't be edited | A looser policy published while a case is open; editing and deleting the copy |
 
+**What the database enforces, and what depends on the worker.** The web and worker logins can't change these rules, so a faulty worker can't get around them. The tests also try many of them with the owner's login, and they are refused. The owner could still remove a rule on purpose, so neither program is given that login.
+
+| Requirement | Database | Worker |
+|---|---|---|
+| New evidence cancels an approval | Refuses the approval, the action and the sending | Takes the case back to investigation and explains why |
+| Only managers approve refunds | Refuses anyone else, checks again before sending, and the worker's login can't approve at all | Hands the case to a person if authority was lost |
+| Business doesn't respond | Starts the clock whenever a case waits on the business, and records who it is waiting on | **Sends the reminders and escalates. If no worker runs, none are sent.** They go out when a worker returns |
+| Policy saved per case | Makes the copy when the complaint opens, refuses changes, and uses it to decide whether an action needs approval | Reads the copy when choosing what to propose |
+
+A business policy can allow small refunds without approval, up to a limit the business sets. Only a manager can publish a policy.
+
 ## Results
 
 | Where | Passed | Failed | Skipped |
 |---|---|---|---|
-| Embedded PostgreSQL 18.7, fresh clone from GitHub, `npm ci` then `npm test` | Running | | |
+| Embedded PostgreSQL 18.7, fresh clone from GitHub, `npm ci` then `npm test` | 126 | 0 | 0 |
 | PostgreSQL 16 | 126 | 0 | 0 |
 | Supabase and Render, free plans | Running | | |
 
+All rows are for the code in commit `1b04e8c`. Later commits change only documents.
+
 The 126 tests are 73 database rules and one setup check, 26 journeys, 25 recovery tests and one random-kill test.
 
-**Recovery.** Real worker processes were stopped with `SIGKILL` at ten named points, including after the refund happened but before CASEWARD knew. Each case ended with one refund in the provider's ledger and one completion message. In the random test, 12 cases were killed three times each and all ended with one refund. In the last fresh-clone run, 22 of the 36 kills came before the worker reached a named point. The other 14 fell across five later points.
+**Recovery.** Real worker processes were stopped with `SIGKILL` at ten named points, including after the refund happened but before CASEWARD knew. Each case ended with one refund in the provider's ledger and one completion message. In the random test, 12 cases were killed three times each and all ended with one refund. In the last fresh-clone run, 22 of the 36 kills came before the worker reached a named point. The other 14 fell across three later points.
 
 **An old worker that is cut off but still running.** Four tests drop only the connection that holds the worker's claim on the case. Its process and other connections stay alive. A second worker takes the case and finishes the stage. The first then carries on, and can't add anything to the record or to Omega's checkpoints. This is tested before sending a refund and during an investigation, with the old worker on the same machine and appearing to be on another one, because Omega treats those two differently.
 
