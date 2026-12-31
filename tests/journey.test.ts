@@ -5,7 +5,7 @@ import { moment, policy, refusedWith, world, type World } from "./helpers.ts";
 
 let w: World;
 before(async () => { w = await world(); });
-after(() => w.close());
+after(() => w?.close());
 
 test("from complaint to resolved, on one record", async () => {
   const c = await w.newCase();

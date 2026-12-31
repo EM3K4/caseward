@@ -9,17 +9,18 @@ const SCHEMA_VERSION = 1;
 export async function prepareDatabase(adminUrl: string) {
   const admin = await openClient(adminUrl, "caseward-setup");
   try {
+    // A password is set only when the login doesn't work yet. Setting it again, even to the same value, makes a connection pooler
+    // such as Supabase's refuse the login until its saved copy expires.
     for (const role of ["caseward_web", "caseward_worker"] as Role[]) {
-      const { password } = loginFor(adminUrl, role); // hex, so safe to place in the statement
-      for (let attempt = 1; ; attempt++) {
-        try {
+      const { url, password } = loginFor(adminUrl, role); // hex, so safe to place in the statement
+      const works = () => openClient(url, "caseward-setup").then((c) => c.end().then(() => true), () => false);
+      for (let attempt = 0; !(await works()); attempt++) {
+        if (attempt === 40) throw new Error(`the ${role} login isn't being accepted`);
+        if (attempt % 20 === 0) {
           const exists = (await admin.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role])).rowCount;
-          await admin.query(`${exists ? "ALTER" : "CREATE"} ROLE ${role} LOGIN PASSWORD '${password}'`);
-          break;
-        } catch (error) {
-          if (attempt === 5) throw error; // two setups at once can collide here
-          await new Promise((r) => setTimeout(r, 100 * attempt));
+          await admin.query(`${exists ? "ALTER" : "CREATE"} ROLE ${role} LOGIN PASSWORD '${password}'`).catch((error) => { if (attempt > 0) throw error; }); // two setups at once can collide
         }
+        await new Promise((r) => setTimeout(r, attempt < 5 ? 100 : 1_000));
       }
     }
 

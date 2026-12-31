@@ -5,7 +5,7 @@ import { moment, parallel, startWorker, steps, until, world, type World } from "
 
 let w: World;
 before(async () => { w = await world(); });
-after(() => w.close());
+after(() => w?.close());
 const { approved, finish, exactlyOne } = steps(() => w);
 
 test(`${parallel === 1 ? "four" : "twelve"} cases, workers killed at random moments: one refund each`, { concurrency: true }, async (t) => {

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type pg from "pg";
 import { codeOf } from "../src/db/connect.ts";
-import { world, type World } from "./helpers.ts";
+import { prepareDatabase } from "../src/db/setup.ts";
+import { cannotRunHosted, world, type World } from "./helpers.ts";
 
 let w: World, ready: Record<string, { id: string; orderId: string }>;
 before(async () => {
@@ -21,7 +22,7 @@ before(async () => {
   };
   await w.businessNote(w.web, "s1", ready.waiting!.id, "Private: driver under review", "business_only");
 });
-after(() => w.close());
+after(() => w?.close());
 
 const id = (name: string) => ready[name]!.id;
 type Who = "owner" | "worker" | `web:${string}`;
@@ -140,4 +141,8 @@ test("no password or key appears in the record or in Omega's checkpoints", async
   const secrets = [w.workerUrl, w.adminUrl].map((u) => decodeURIComponent(new URL(u).password)).filter((p) => p.length > 8);
   const all = JSON.stringify([await w.rows("SELECT * FROM complaint_events"), await w.rows("SELECT * FROM omega.omega_workflow_runs"), await w.rows("SELECT * FROM omega.omega_workflow_runs_checkpoints")]);
   assert.ok(secrets.length > 0); for (const s of secrets) assert.ok(!all.includes(s));
+});
+test("setting up again changes nothing: same logins, same record", { skip: cannotRunHosted }, async () => {
+  const state = async () => [await w.rows("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ('caseward_web', 'caseward_worker') ORDER BY 1"), await w.rows("SELECT count(*) FROM complaints")];
+  const before = await state(); await prepareDatabase(w.adminUrl); assert.deepEqual(await state(), before);
 });

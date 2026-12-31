@@ -9,7 +9,7 @@ import { cannotRunHosted, parallel, refusedWith, startProvider, startWorker, ste
 
 let w: World;
 before(async () => { w = await world(); });
-after(() => w.close());
+after(() => w?.close());
 
 const { approved, isAt, finish, exactlyOne } = steps(() => w);
 
