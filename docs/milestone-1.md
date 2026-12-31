@@ -1,0 +1,65 @@
+# Milestone 1: the shared record, safe actions and recovery
+
+31 December 2026. Omega 1.17.2, Node 22.24.0, Linux.
+
+**The investigator in this milestone is a fixed script, not AI.** These results are about safety and recovery. They say nothing about how well an AI agent works. The shops, the courier and the refund provider are simulated. Future AGI is not connected.
+
+## What was built
+- One complaint record in Postgres, with 12 stages. The database refuses a stage that isn't justified.
+- A worker that investigates, applies the policy, acts once, checks the outcome and follows up.
+- A simulated courier and payment provider, running as its own process with its own ledger.
+- Functions for what signed-in people can do. There are no pages yet.
+
+## The owner's four additions
+
+| Requirement | How it works | Tested by |
+|---|---|---|
+| New evidence cancels an approval | Each proposal is tied to the evidence it was based on. The database checks this when the approval is given, when the action is prepared, and as it is marked for sending | Evidence after approval; evidence one moment before sending; 25 races between evidence and sending; approving an outdated request |
+| Only managers approve refunds | Business users are staff or managers. The database checks authority when they decide and again before sending | Staff, another business's manager, the customer and the judge each refused; staff using a manager's name; a manager who loses authority after approving |
+| Business doesn't respond | A reminder clock starts whenever a case waits on the business. Reminder, then escalation to managers, with the customer told each time | Silence for 25 and 73 simulated hours; a ten-day jump; no refund sent in either |
+| Policy saved per case | The policy's version, full contents and a fingerprint are copied when the complaint opens. The copy can't be edited | A looser policy published while a case is open; editing and deleting the copy |
+
+## Results
+
+| Where | Passed | Failed | Skipped |
+|---|---|---|---|
+| Embedded PostgreSQL 18.7, fresh clone from GitHub, `npm ci` then `npm test` | 122 | 0 | 0 |
+| PostgreSQL 16 | 122 | 0 | 0 |
+| Supabase and Render, free plans: rules and journeys | 99 | 0 | 1 |
+| Supabase and Render, free plans: killing and restarting the worker | Still running | | |
+
+The 122 tests are 73 database rules and one setup check, 26 journeys, 21 recovery tests and one random-kill test.
+
+**Recovery.** Real worker processes were stopped with `SIGKILL` at ten named points, including after the refund happened but before CASEWARD knew. Each case ended with one refund in the provider's ledger and one completion message. In the random test, 12 cases were killed three times each and all ended with one refund. In the last fresh-clone run, 22 of the 36 kills came before the worker reached a named point. The other 14 fell across five later points.
+
+**Do the tests notice a missing protection?** I removed six protections, one at a time, in a separate copy. Tests failed every time.
+
+| Protection removed | Tests that failed |
+|---|---|
+| Evidence check before sending | 2 |
+| Managers only | 3 |
+| Saved policy copy | 1 |
+| Chasing the business | 2 |
+| Refusing outdated workers | 2 |
+| Looking before sending again | 3 |
+
+## Problems found while testing
+
+| Problem | Cause | Outcome |
+|---|---|---|
+| A new worker couldn't continue a case | If the old worker is still alive on the same machine, Omega won't let go of its run | **A real fault, fixed.** The new worker runs that stage again from the shared record |
+| The first random-kill test proved almost nothing | All 36 kills landed while the worker was starting up. I only saw it because the test records where kills land | Kills now start once the worker is running, and the test fails if they all land in one place |
+| On Supabase, CASEWARD's own logins were refused after a restart | Each start set their passwords again. Supabase's connection pooler then refused them until its saved copy expired | **A real fault, fixed.** Only the hosted run could show it. Passwords are now set only when a login doesn't work |
+| The evidence race test failed on Render | On a slow server every race ended the same way, and the test requires both | Timings now suit the server's speed |
+| One hosted run failed at the start | Render kept the old copy running during the switch, and both used the same test record | Only one hosted check can run at a time |
+| Several tests failed or hung at first | Mistakes in the tests, not in CASEWARD: too few database connections, missing courier data, wrong expected codes | Corrected |
+
+## Limits
+1. **No AI, pages, voice or live Future AGI.** These are later milestones.
+2. **Sending can't be recalled.** Evidence that arrives after a refund is marked for sending doesn't stop it. Managers are told, and it is in the audit trail.
+3. **The no-duplicate promise partly relies on the provider.** If a worker freezes just before sending and wakes after another has taken over, both may send. The provider's repeat protection then keeps it to one refund. For a provider without that protection, CASEWARD never sends again on a guess and a manager decides, but it can't stop a frozen worker that wakes at that moment.
+4. **Escalation stops at the business's managers.** There is nobody above them in this version, and nobody is emailed. Messages are saved on the record.
+5. **New evidence restarts the reminder clock,** because the business gets a new request. A customer who keeps adding evidence can also keep delaying a decision. There is no limit yet.
+6. **A deactivated business user loses access at once. A deactivated customer can still see their own case.**
+7. **Remedies are for the full order amount.** One refund or replacement per order. After that, a person handles anything more outside CASEWARD.
+8. **Tested on Linux only.**

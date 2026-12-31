@@ -1,4 +1,6 @@
-# CASEWARD evidence record (Phases 3 and 4)
+# CASEWARD evidence record (Phases 3 and 4, milestone 0)
+
+Milestone 1 has its own record: [milestone-1.md](milestone-1.md).
 
 31 Dec 2026. Omega `@future-agi/omega-core` 1.17.2, Node 22.24.0, Linux. This replaces `phase-3-evidence.md`.
 
@@ -60,8 +62,9 @@ The limits imitate Render's free server on this machine. This was not run on Ren
 | Database server killed while saving | 1,743 confirmed saves, 1,743 found after restart |
 | Hosted probe run locally, with a local stand-in for Future AGI | All service checks passed; a wrong key was correctly reported as HTTP 401 |
 | Probe under 512 MB and 0.1 CPU | Finished in 79 s; peak 288 MB, adding up its processes |
-| Supabase project created | Free plan, Singapore, no charge; PostgreSQL 17.12. Creating limited logins and taking a session lock worked from its SQL tool. **Not yet reached from the probe** |
-| **Live Future AGI, and the probe on Render** | **Not yet run** |
+| Supabase project created | Free plan, Singapore, no charge; PostgreSQL 17.12. Creating limited logins and taking a session lock worked from its SQL tool. Later reached from Render, below |
+| **Live run on Render and Supabase**, 31 Dec 08:29 UTC | Verified connection, separate limited logins and the session lock all passed. Worker killed after 25.1 s; a new worker finished in 23.1 s with one refund step. 303 MB adding up processes, 176 MB measured by the container. No card or charge |
+| **Live Future AGI** | **Not verified.** No account keys yet, so nothing was sent |
 
 ## Failures along the way
 | What failed | Cause | Outcome |
@@ -75,6 +78,6 @@ The limits imitate Render's free server on this machine. This was not run on Ren
 
 ## Not verified
 - Live delivery to Future AGI: HTTP 401, because only one of the two keys is stored.
-- Supabase, Render, macOS and Windows.
-- The stale-worker rule inside a running Omega workflow. It was tested in the database only.
-- The reconciler, which is designed but not built.
+- macOS and Windows.
+
+The stale-worker rule inside a running Omega workflow, and the safety net for stuck cases, were open here. Milestone 1 built and tested both.

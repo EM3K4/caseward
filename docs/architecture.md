@@ -1,6 +1,6 @@
-# CASEWARD: Phase 4 architecture proposal
+# CASEWARD architecture
 
-31 December 2026. For owner approval. **The CASEWARD application has not been built.**
+31 December 2026. Approved by the owner. **Milestone 1 is built: the shared record, stages, safe actions and recovery. There is no AI, web page or live Future AGI connection yet.** Results: [milestone-1.md](milestone-1.md).
 
 Future AGI Hacks · Problem Statement 04, Customer Support and Experience · Track 01, Best Agent for a Real Job
 
@@ -41,6 +41,12 @@ CASEWARD takes a complaint that a parcel marked delivered never arrived. It inve
 | Simulated providers | Separate process, own ledger | Be shown as real integrations |
 | Supervisor | Starts the worker, offers the judge's Kill control | Restart it silently during that demo |
 
+**What CASEWARD is for.** The vision is five kinds of complaint: missing deliveries, late or stuck orders, cancellations and refunds, address changes, and general order support. This version builds **one, missing delivery**, all the way through. The other four are not built and will not be shown as working.
+
+**How the agent should behave.** It works for the customer and stays loyal to the evidence. It is warm, remembers the whole case, and gets in touch before being asked. It never claims more than the evidence shows.
+
+**Voice.** Press to talk, with typing always available. Planned after the core workflow, and the first thing to go if time runs short.
+
 Built in TypeScript: a small Node web server, a React front end, and Omega pinned to 1.17.2.
 
 ## 2. Two experiences, one record
@@ -52,6 +58,10 @@ Built in TypeScript: a small Node web server, a React front end, and Omega pinne
 | Can do | Report, answer questions, add evidence, confirm or reject the fix, reopen | Acknowledge, approve or decline with a reason, answer the agent, publish a new policy version |
 | Never sees | Private business notes, policy internals, other customers | Other businesses' cases |
 
+**Two business roles.** A **manager** may approve or decline refunds and replacements, decline a case, and publish policy. Ordinary **staff** may acknowledge, add notes, approve a courier trace, ask for another look, or suggest a refund that a manager must still approve. The database enforces this **[tested]**.
+
+The customer always sees who the case is waiting on: them, the business, the courier or payment provider, or CASEWARD **[tested in the record; no page yet]**.
+
 Every fact shows its source and time. Actions are labelled at one of four stages: **proposed, approved, executed, verified**. "The business has seen this" appears only after a signed-in business user acknowledges it.
 
 ## 3. Shared record and permissions
@@ -62,17 +72,19 @@ Every fact shows its source and time. Actions are labelled at one of four stages
 
 ## 4. Database
 
-Full draft: `experiments/recovery/schema/schema.sql`. It was applied to Postgres 16 and 18, where **51 of 51 checks passed on each** **[tested]**.
+Schema: `src/db/schema.sql`. It replaces the draft in `experiments/recovery/schema`. The diagram shows the main tables.
 
 ```
 businesses ─< users, policies (versioned), orders
 orders ─< complaints ─┬─< evidence >─< findings
-                      ├─< approvals ──1 actions ─< action_attempts
+                      ├── policy copy (version, contents, fingerprint)
+                      ├─< proposals ──1 approvals ──1 actions ─< action_attempts
+                      ├─< business requests (reminders, escalation)
                       ├─< commitments (promises)
                       ├─< messages ─< message_claims ─> evidence / approval / action
                       ├─< confirmations, acknowledgements
                       └─< complaint_events (audit)
-Also: inbox_events, demo_clock, lessons, eval_runs, eval_results
+Also: demo_clock. Added with the milestones that use them: lessons, eval_runs, eval_results
 ```
 
 Rules the database enforces, whatever the application or AI does:
@@ -80,7 +92,12 @@ Rules the database enforces, whatever the application or AI does:
 | Rule | Checked by trying to |
 |---|---|
 | One live refund or replacement per order | Add a replacement on top of a refund |
-| Action needs policy permission or a matching approval | Refund without permission; reuse an approval for a different amount |
+| Action needs policy permission or a matching approval | Refund without permission; change the amount |
+| New evidence cancels an approval, up to the moment of sending | Add evidence after approval, and at the same instant as sending |
+| Only a manager may decide on a refund | Approve as staff, another business, the customer or the judge |
+| A case keeps the policy it was opened under | Publish a new policy while a case is open; edit the saved copy |
+| A case can't wait on the business without a reminder clock running | Let the business stay silent |
+| An outdated worker can't write to the record or to Omega's checkpoints | Wake a frozen worker after another took its case |
 | `RESOLVED` needs a verified outcome and customer confirmation | Resolve while the customer is silent |
 | A reopened case can't close on old proof | Reuse the first round's refund |
 | An established fact needs evidence from the same case | Save one without any |
@@ -99,16 +116,20 @@ OPEN → INVESTIGATING → AWAITING_APPROVAL → ACTION_IN_PROGRESS → FOLLOWIN
 
 | Status | Meaning |
 |---|---|
-| AWAITING_APPROVAL | Agent proposed an action; a person at the business must decide |
+| AWAITING_APPROVAL | An action is proposed; an authorised person must decide. New evidence sends it back to INVESTIGATING |
 | FOLLOWING_UP | A promise exists, with an owner and due date |
 | AWAITING_CUSTOMER | Outcome verified, customer asked to confirm |
 | **RESOLVED** | Verified **and** confirmed by the customer |
 | **UNCONFIRMED** | Verified, customer silent. **Never counted as resolved** |
 | DECLINED | A person declined, with a reason. Not counted as resolved |
 
+**When the business doesn't respond.** The policy sets the hours. By default there is a reminder every 24 hours and escalation to managers after 72, all on the demo clock. The customer is told each time. Silence never approves anything **[tested]**.
+
+**What counts as new evidence.** Anything a person adds, and any courier or order record that differs from the last reading. Reading the same record again doesn't count. The provider's reports about CASEWARD's own action don't count either.
+
 ## 6. Agent and orchestration
 
-One Omega workflow per complaint, using the complaint ID as its thread.
+**Built differently from the first plan:** each complaint has two Omega workflows, not one. The first investigates and proposes. The second acts, waits and verifies. The approval sits between them in CASEWARD's own record. An approval can now lapse and be asked for again, and one long workflow could not go back safely.
 
 | Step | Decided by |
 |---|---|
@@ -138,15 +159,16 @@ One Omega workflow per complaint, using the complaint ID as its thread.
 | Worker killed | Lock frees itself; the next worker resumes from the checkpoint **[tested]** |
 | Lock connection drops but the worker lives on | A new worker takes over, and the old one is refused as "stale" **[tested in the database]** |
 | Omega marks an interrupted run "failed" | Users see only CASEWARD's own status **[tested]** |
-| A step fails for good after an action | A **reconciler** checks every minute for stuck actions and cases, retries a few times, then sends them to a person **[design]** |
-| An outdated worker tries to save workflow progress | Omega has an ownership check we can tie to `owner_epoch`, so its checkpoints are refused too **[design]** |
+| A step keeps failing | The worker retries with growing gaps, five times, then hands the case to a person. An action with an unknown outcome keeps being looked up **[tested]** |
+| An outdated worker tries to save workflow progress | The database refuses its Omega checkpoints too **[tested]** |
+| The old worker is still alive on the same machine, so Omega won't let go of its run | The new worker runs that stage again from the shared record **[tested]** |
 | Several workers start on a new database | Tables are created once, before workers start. Otherwise 1 of 40 failed **[tested]** |
 
 ## 8. Consequential actions, exactly once
 
 Every action has a key, `complaint : round : kind : order`, that is unique in the database.
 
-`INTENDED → SENDING → CONFIRMED → SETTLED`, or `UNKNOWN`, or `FAILED`
+`INTENDED → SENDING → CONFIRMED → SETTLED`, or `UNKNOWN`, `FAILED`, or `CANCELLED` (never sent)
 
 **If the worker dies after the provider acts but before we record it,** the record still says SENDING, which means "it may have happened". The next worker looks before sending:
 
@@ -154,7 +176,8 @@ Every action has a key, `complaint : round : kind : order`, that is unique in th
 |---|---|
 | Found | Records it. Never re-sends |
 | Not found twice, and the provider honours our key | Sends again with the same key |
-| Not found, and the provider ignores keys | A person decides **[design]** |
+| Not found, and the provider ignores keys | A manager checks with the provider and decides **[tested]** |
+| Not found, and new evidence has arrived | Not sent again. A person decides **[tested]** |
 | Can't be reached | UNKNOWN, keeps checking, then a person decides |
 
 **[tested]** One refund each at eight named kill points, and after a second kill during recovery. The critical point also passed with the real model. The control with protection off made two refunds.
@@ -171,7 +194,7 @@ Every action has a key, `complaint : round : kind : order`, that is unique in th
 |---|---|---|
 | Observe | Omega sends a trace for every run | Format **[tested locally]**; tagging with the complaint ID **[design]**; **live not verified** |
 | Evaluate | Agent Learning Kit scores messages; results stored with traces | Runs locally **[tested]**; live not verified |
-| Guard | Claims guardrail stops unsupported messages | **[tested]** in Omega; showing it in Future AGI not verified |
+| Guard | Claims guardrail stops unsupported messages | **[tested in part]** Two false sentences the real model had written earlier were replayed through a scripted model, and Omega's guardrail blocked both. It is a phrase list. **Not tested on live model output**, or shown in Future AGI |
 
 **Authentication:** every request needs both `X-Api-Key` and `X-Secret-Key`. Omega reads `FI_API_KEY` and `FI_SECRET_KEY` from the worker's environment and sets both headers. With dummy keys, neither appeared in trace content or console output **[tested]**. The current failure is a missing key: this environment holds only `X-Secret-Key`.
 
@@ -180,6 +203,8 @@ Every action has a key, `complaint : round : kind : order`, that is unique in th
 | Render | Secret environment variables typed into its dashboard |
 | Your computer | Hidden prompt at start, kept in the worker's memory |
 | Judges | Not needed |
+
+Account access is waiting for Future AGI's approval.
 
 **Submission gate:** a full live trace and a live evaluation visible in the Future AGI dashboard, with screenshots. Local results will never be presented as this.
 
@@ -232,6 +257,7 @@ This is the planned command. It starts the database, web server, simulated provi
 **Owner's condition, 31 December:** the web server and worker must share one persistent instance. **[tested]** 12 of 12 checks passed, including simultaneous use, a killed worker, web server and database server, full restarts, and refusal to start a second server on the same data. See `experiments/milestone-0`.
 
 ## 15. Hosted version
+- **Run for real on 31 December:** Render and Supabase both worked, with no card or charge. See the evidence record.
 - **Render:** one free web service. The supervisor runs the worker beside the web server, because free Render has no background workers **[docs]**.
 - **Supabase:** all lasting data, because Render's free disk is wiped on restart **[docs]**. It connects through the session pooler, with separate logins for web and worker.
 - **Fit test [tested on a simulated limit]:** a minimal web server, the worker and Omega peaked at **283 MB** under a 512 MB cap. The finished app will need more.
@@ -242,7 +268,7 @@ This is the planned command. It starts the database, web server, simulated provi
 | Service | Free allowance | Card | Effect on CASEWARD |
 |---|---|---|---|
 | [Render](https://render.com/docs/free) | 512 MB, 0.1 CPU, 750 hours a month; sleeps after 15 idle minutes | [Not required](https://render.com/hosting/nodejs) | Wakes in about a minute; may restart at any time, and CASEWARD resumes |
-| [Supabase](https://supabase.com/pricing) | 2 projects, 500 MB each, [200 pooler clients](https://supabase.com/docs/guides/platform/compute-and-disk) | **Not confirmed** | [Pauses after a quiet week](https://supabase.com/docs/guides/platform/free-project-pausing); needs daily use 7 to 16 January |
+| [Supabase](https://supabase.com/pricing) | 2 projects, 500 MB each, [200 pooler clients](https://supabase.com/docs/guides/platform/compute-and-disk) | Not asked for when the project was created | [Pauses after a quiet week](https://supabase.com/docs/guides/platform/free-project-pausing); needs daily use 7 to 16 January |
 | [Groq](https://console.groq.com/docs/rate-limits) | 100 requests a day, 8,000 tokens a minute **[tested]**; 10 requests a minute listed | [Only mentioned for upgrading](https://console.groq.com/docs/billing-faqs) | About 12 to 20 complaints a day (estimate) |
 | [Future AGI](https://docs.futureagi.com/docs/billing/concepts/what-you-are-billed-for) | 50 GB, 50,000 trace events, 2,000 AI credits | Its blog says no | Enough for the project; calls are refused at the limit, not billed |
 
@@ -250,7 +276,7 @@ If any service asks for a card, we stop. The fallback is the local version, whic
 
 | Risk | Plan |
 |---|---|
-| Live Future AGI not working | Milestone 0; nothing else starts until it does |
+| Live Future AGI not working | Account approval is pending. The owner approved starting milestone 1 meanwhile. It must be verified live before submission |
 | Groq allowance used up on demo day | Keep that day's allowance for judges; backup model |
 | Omega changes quickly | Exact version pinned |
 | Windows or macOS problems | Test before freeze, or state "Linux tested" and offer `DATABASE_URL` |
