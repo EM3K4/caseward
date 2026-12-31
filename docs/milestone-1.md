@@ -2,6 +2,8 @@
 
 31 December 2026. Omega 1.17.2, Node 22.24.0, Linux.
 
+**Status: all tests passed. Waiting for the owner's review.**
+
 **The investigator in this milestone is a fixed script, not AI.** These results are about safety and recovery. They say nothing about how well an AI agent works. The shops, the courier and the refund provider are simulated. Future AGI is not connected.
 
 ## What was built
@@ -34,30 +36,55 @@ A business policy can allow small refunds without approval, up to a limit the bu
 
 | Where | Passed | Failed | Skipped |
 |---|---|---|---|
-| Embedded PostgreSQL 18.7, fresh clone from GitHub, `npm ci` then `npm test` | Running | | |
-| PostgreSQL 16 | 126 | 0 | 0 |
-| Supabase and Render, free plans | Running | | |
+| Embedded PostgreSQL 18.7, fresh clone from GitHub, `npm ci` then `npm test` | 126 | 0 | 0 |
+| PostgreSQL 16, run in five parts | 126 | 0 | 0 |
+| Supabase (PostgreSQL 17.12) and Render, free plans | 124 | 0 | 2 |
+
+**All three ran on the same commit, `cf32168c7b1f7eb9ad5187bc3338a21630300078`.** Commits after it change only documents. To check: `git diff --stat cf32168 HEAD`.
 
 The 126 tests are 73 database rules and one setup check, 26 journeys, 20 recovery tests, 5 tests with two workers at once and one random-kill test.
 
-**Recovery.** Real worker processes were stopped with `SIGKILL` at ten named points, including after the refund happened but before CASEWARD knew. Each case ended with one refund in the provider's ledger and one completion message. In the random test, 12 cases were killed three times each and all ended with one refund. In the last fresh-clone run, 22 of the 36 kills came before the worker reached a named point. The other 14 fell across three later points.
+**The hosted run.** 31 December, 11:46 to 12:21 UTC, Render deploy `dep-dcr40nks728c73f0c5p0`.
 
-**An old worker that is cut off but still running.** Four tests drop only the connection that holds the worker's claim on the case. Its process and other connections stay alive. A second worker takes the case and finishes the stage. The first then carries on, and can't add anything to the record or to Omega's checkpoints. This is tested before sending a refund and during an investigation, with the old worker on the same machine and appearing to be on another one, because Omega treats those two differently.
+| Test file | Passed | Failed | Skipped |
+|---|---|---|---|
+| Database rules | 73 | 0 | 1 |
+| Journeys | 26 | 0 | 0 |
+| Recovery | 19 | 0 | 1 |
+| Two workers, and cut-off workers | 5 | 0 | 0 |
+| Random kills | 1 | 0 | 0 |
+
+- **Memory on Render: 388 of 512 MB at the highest**, read from the server's own peak counter, which catches short spikes. Render's samples, taken every 30 seconds, reached 377 MB. Render recorded no failure or restart during the run.
+- In the 25 races between evidence and sending, 21 refunds were sent before the evidence arrived and 4 were stopped by it. None did both.
+- The hosted random test uses 4 cases and 12 kills, because each restart is slow there. Six kills came before the worker reached a named point, and six fell across four later points.
+
+**What kind of evidence this is**
+
+| Kind | Status |
+|---|---|
+| Local, scripted investigator | 126 of 126 |
+| Hosted on Render and Supabase, scripted investigator | 124 of 126, 2 skipped |
+| Real AI model in this version | **None.** A few earlier experiments used one, before this code existed: [evidence-record.md](evidence-record.md) |
+| Live Future AGI | **None.** Account approval is pending |
+
+**Recovery.** Real worker processes were stopped with `SIGKILL` at ten named points, including after the refund happened but before CASEWARD knew. Each case ended with one refund in the provider's ledger and one completion message. In the random test, 12 cases were killed three times each and all ended with one refund. In the fresh-clone run above, 21 of the 36 kills came before the worker reached a named point. The other 15 fell across four later points.
+
+**An old worker that is cut off but still running.** Four tests drop only the connection that holds the worker's claim on the case. Its process and other connections stay alive. A second worker takes the case and finishes the stage. The first then carries on, and can't add anything to the record or to Omega's checkpoints. This is tested before sending a refund and during an investigation, with the old worker on the same machine and appearing to be on another one, because Omega treats those two differently. Two things are imitated: the old worker is held at a chosen point by the test, not frozen by the operating system, and the "other machine" is a changed computer name.
 
 **Skipped on the hosted service.** Two tests need a database administrator, which Supabase doesn't provide. Both run locally.
 - *Database closed to everyone for two seconds.* On the hosted service, another test cuts every worker connection again and again for two seconds in the middle of a refund. It isn't identical: new connections are cut, not refused.
 - *Setting up twice leaves the logins alone.* It reads stored passwords, which needs an administrator. The hosted run covers it indirectly: it sets up once per test file, and the logins stopped working when setup changed them.
 
-**Do the tests notice a missing protection?** I removed six protections, one at a time, in a separate copy. Tests failed every time.
+**Do the tests notice a missing protection?** I removed six protections, one at a time, in a separate copy. Tests failed every time. This was on PostgreSQL 16, at the commit above.
 
 | Protection removed | Tests that failed |
 |---|---|
-| Evidence check before sending | 2 |
-| Managers only | 3 |
-| Saved policy copy | 1 |
+| Evidence check before sending | 3 |
+| Managers only | 5 |
+| Saved policy copy | 7 |
 | Chasing the business | 2 |
-| Refusing outdated workers | 5 |
-| Looking before sending again | 3 |
+| Refusing outdated workers | 8 |
+| Looking before sending again | 4 |
 
 ## Problems found while testing
 
@@ -68,7 +95,8 @@ The 126 tests are 73 database rules and one setup check, 26 journeys, 20 recover
 | On Supabase, CASEWARD's own logins were refused after a restart | Each start set their passwords again. Supabase's connection pooler then refused them until its saved copy expired | **A real fault, fixed.** Only the hosted run could show it. Passwords are now set only when a login doesn't work |
 | The evidence race test failed on Render | On a slow server every race ended the same way, and the test requires both | Timings now suit the server's speed |
 | A brief network drop could stop the worker | If a database connection dropped while the worker held it between two queries, nothing handled the error and the process ended. The record stayed intact, but nothing restarted the worker | **A real fault, fixed.** Found while adding a hosted version of the database cut-off test: 5 of about 28 runs crashed before the fix, none of 24 after |
-| Render stopped two hosted runs for using more than 512 MB | Loading Omega takes over 100 MB in every process, and the test program and the database setup loaded it too. My first fix, a Node memory setting, passed a local check that was too easy: it left out the supervising programs' real size | The setting stays (`--optimize-for-size`, 296 to 177 MB for a loaded worker). Database setup now loads Omega in a short-lived process, and the two-worker tests no longer load it in the test program. A realistic rehearsal of the hosted runner peaked at 353 MB |
+| Render stopped two hosted runs for using more than 512 MB | Loading Omega takes over 100 MB in every process, and the test program and the database setup loaded it too. My first fix, a Node memory setting, passed a local check that was too easy: it left out the supervising programs' real size | The setting stays (`--optimize-for-size`, 296 to 177 MB for a loaded worker). Database setup now loads Omega in a short-lived process, and the two-worker tests no longer load it in the test program. A closer local rehearsal peaked at 353 MB, and the hosted run at 388 MB |
+| The random-kill test failed a slow local rehearsal | It killed workers within a fixed two seconds. On a slow machine all the kills landed at the start, and the test refuses to pass when that happens. Every case still had one refund | Kills are now spread over the measured length of a run |
 | One hosted run failed at the start | Render kept the old copy running during the switch, and both used the same test record | Only one hosted check can run at a time |
 | A recovery test failed once in a full run | Most likely timing in the test: straight after a kill, PostgreSQL still held the dead worker's claim in 34 of 900 tries, for up to 7 ms. I couldn't make the same test fail again in 28 tries | The test now waits for the claim to clear, as a real worker does |
 | Several tests failed or hung at first | Mistakes in the tests, not in CASEWARD: too few database connections, missing courier data, wrong expected codes | Corrected |
@@ -81,6 +109,6 @@ The 126 tests are 73 database rules and one setup check, 26 journeys, 20 recover
 5. **New evidence restarts the reminder clock,** because the business gets a new request. A customer who keeps adding evidence can also keep delaying a decision. There is no limit yet.
 6. **A deactivated business user loses access at once. A deactivated customer can still see their own case.**
 7. **Remedies are for the full order amount.** One refund or replacement per order. After that, a person handles anything more outside CASEWARD.
-8. **Memory is tight on the free hosted plan.** Each worker takes about 150 MB before any real AI work. Plan for one worker there. The web pages must not load Omega.
+8. **Memory is tight on the free hosted plan.** The hosted tests peaked at 388 of 512 MB, with up to two workers. Each worker takes about 150 MB before any real AI work. Plan for one worker there. The web pages must not load Omega.
 9. **Nothing restarts a stopped worker yet.** The tests start the replacement themselves. The hosted version needs a small supervisor, as milestone 0 had.
 10. **Tested on Linux only.**

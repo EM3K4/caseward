@@ -2,7 +2,7 @@
 
 Follows a customer complaint until the promise is kept. A conversation ending doesn't mean a complaint is resolved.
 
-**Status: milestone 1 of 6.** The shared record, complaint stages, safe actions and worker recovery work and are tested, for one kind of complaint: a parcel marked delivered that never arrived.
+**Status: milestone 1 of 6, waiting for the owner's review.** The shared record, complaint stages, safe actions and worker recovery are built and tested, for one kind of complaint: a parcel marked delivered that never arrived.
 
 **Not built yet:** the AI agent (a fixed script stands in for it), the customer and business pages, voice, and the live Future AGI connection. All businesses, orders, couriers and refunds here are simulated.
 
