@@ -57,7 +57,7 @@ describe("an answer that arrives too late", { concurrency: parallel }, () => {
       const ref = (await w().provider.ledger(c.orderId))[0].ref; assert.deepEqual([e.payload.answer, e.payload.ref, e.payload.record_said, e.visibility], ["accepted", ref, "UNKNOWN", "business_only"]);
       assert.ok(await w().needsAttention(c.id)); await w().run(c.id); assert.deepEqual(await standing(w(), c), before, "nothing but the evidence has changed");
       const staff = await last(w(), c.id), customer = await last(w(), c.id, "customer");
-      assert.match(staff, new RegExp(`accepted.*${ref}`)); assert.match(staff, /don't arrange another payment/i); assert.match(customer, /accepted/); assert.match(customer, /don't need to do anything/); assert.ok(!customer.includes(ref));
+      assert.match(staff, new RegExp(`accepted.*${ref}`)); assert.match(staff, /don't arrange it another way/i); assert.match(customer, /accepted/); assert.match(customer, /don't need to do anything/); assert.ok(!customer.includes(ref));
       assert.equal(await w().needsAttention(c.id), false); await stillClosed(w(), c, once);
     });
     test("it was accepted, after a manager recorded that it didn't happen: both reports stay, with their times, and the contradiction is explained", async () => {
@@ -66,7 +66,7 @@ describe("an answer that arrives too late", { concurrency: parallel }, () => {
       const [e] = await lateEvidence(w(), c.id); assert.equal(e.payload.record_said, "NOT_EXECUTED"); const seen = (await w().viewCase(w().web, "m1", c.id))!.evidence.filter((x: any) => ["provider_confirmation", "late_answer"].includes(x.source));
       assert.deepEqual(seen.map((x: any) => x.payload.finding ?? x.payload.answer), ["not_carried_out", "accepted"]); assert.ok(Date.parse(seen[0].payload.told_at) < Date.parse(seen[1].payload.answered_at) && Date.parse(seen[1].payload.answered_at) <= Date.parse(seen[1].payload.received_at));
       const staff = await last(w(), c.id), customer = await last(w(), c.id, "customer");
-      assert.match(staff, /disagree/); assert.match(staff, /TICKET-9/); assert.match(staff, new RegExp(e.payload.ref)); assert.match(staff, /don't (pay|arrange)/i); assert.equal(staff.match(/\d{4}-\d\d-\d\d \d\d:\d\d UTC/g)?.length, 2, staff);
+      assert.match(staff, /disagree/); assert.match(staff, /TICKET-9/); assert.match(staff, new RegExp(e.payload.ref)); assert.match(staff, /don't arrange it another way/i); assert.equal(staff.match(/\d{4}-\d\d-\d\d \d\d:\d\d UTC/g)?.length, 2, staff);
       assert.match(customer, /earlier/i); assert.match(customer, /accepted/); assert.match(customer, /don't need to do anything/); await stillClosed(w(), c, once);
 
       // The manager checks again, and the record can be put right without pretending that the business paid
@@ -172,6 +172,20 @@ describe("an answer that arrives too late", { concurrency: parallel }, () => {
     });
   });
 
+  withKind("simulated-keys-only", "a provider that protects against repeats, but can't be asked", (w) => {
+    test("the first request was refused, but a repeat of it is unclear: nobody is told that it is accounted for", async () => {
+      const c = await steps(() => w()).approved(); await w().work(c.id); const old = await heldUp(w(), c, answering(w(), { how: "refused", why: "answered 422" })); await w().provider.mode({ loseReply: true });
+      for (let i = 0; i < 8; i++) await w().dispatch({ onlyCase: c.id }); await old.wake(); await w().run(c.id); await w().provider.mode({ loseReply: false });
+      assert.deepEqual([(await w().action(c.id)).status, await w().status(c.id)], ["UNKNOWN", "HUMAN_REVIEW"]); assert.equal((await w().provider.count(c.orderId)).refunds, 1, "the repeat did go through"); assert.equal((await lateEvidence(w(), c.id)).length, 1);
+      assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), /accounted for/);
+    });
+  });
+  withKind("simulated-neither", "a courier trace is not a payment", (w) => {
+    test("a late answer about it is kept, and nobody is warned about money", async () => {
+      const c = await w().newCase({ status: "IN_TRANSIT" }); await w().work(c.id); assert.equal((await w().action(c.id)).kind, "courier_trace"); const old = await heldUp(w(), c); await w().run(c.id); await old.wake(); await w().run(c.id);
+      assert.equal((await lateEvidence(w(), c.id)).length, 1); assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), /paid|payment|refund/i);
+    });
+  });
   withKind("simulated", "a provider that protects against repeats and can be asked", (w) => {
     test("an ordinary takeover raises no alarm: the provider's own record settles it, and the late answer agrees", async () => {
       const c = await steps(() => w()).approved(); await w().work(c.id); const old = await heldUp(w(), c); await w().dispatch({ onlyCase: c.id }); await old.wake(); await w().run(c.id);

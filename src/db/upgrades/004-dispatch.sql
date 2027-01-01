@@ -117,7 +117,9 @@ DECLARE a actions; f provider_confirmations; how text := e.payload->>'answer'; B
   SELECT * INTO f FROM provider_confirmations WHERE action_key = a.action_key AND handled_how = 'applied' ORDER BY id DESC LIMIT 1;
   IF a.status = 'SENDING' OR (a.status = 'UNKNOWN' AND (SELECT held IS NULL FROM action_outbox WHERE action_key = a.action_key)) THEN RETURN NULL; END IF; -- the dispatcher may still settle it by itself
   IF how IN ('refused', 'never_left') THEN
-    RETURN CASE WHEN a.status IN ('UNKNOWN', 'NOT_EXECUTED') THEN 'did_not_happen'
+    -- That accounts for one request. It says nothing about a repeat of it
+    RETURN CASE WHEN EXISTS (SELECT 1 FROM send_permits WHERE action_key = a.action_key AND id::text <> e.payload->>'permit' AND (outcome IS NULL OR outcome IN ('accepted', 'unclear'))) THEN NULL
+      WHEN a.status IN ('UNKNOWN', 'NOT_EXECUTED') THEN 'did_not_happen'
       WHEN a.status IN ('CONFIRMED', 'SETTLED') AND f.finding = 'carried_out' THEN 'denied' END; END IF;
   IF a.status IN ('CONFIRMED', 'SETTLED') THEN
     RETURN CASE WHEN a.provider_ref = e.payload->>'ref' OR (f.finding = 'carried_out' AND (how = 'unclear' OR f.told_real >= e.at_real)) THEN NULL
