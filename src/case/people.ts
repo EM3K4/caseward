@@ -10,6 +10,7 @@ export const chaseBusiness = (session: Session) => session.change(async (db, c) 
     FROM business_requests r WHERE complaint_id = $1 AND closed_demo IS NULL AND next_due_demo <= demo_now()`, [c.id])).rows[0];
   if (!r) return false;
   const business = await businessName(db, c.id), first = r.escalate && !r.escalated_demo, n = r.reminders + (first ? 0 : 1);
+  const unsure = (await db.query("SELECT 1 FROM actions a WHERE complaint_id = $1 AND outcome_uncertain(a)", [c.id])).rowCount; // then nobody may say that nothing was sent
   const p = (await db.query("SELECT kind FROM proposals WHERE complaint_id = $1 ORDER BY id DESC LIMIT 1", [c.id])).rows[0];
   const waited = r.hours >= 48 ? `${Math.floor(r.hours / 24)} days` : `${r.hours} hours`, need = r.reason === "approval" ? "a decision" : "a person to review it";
   await db.query(`UPDATE business_requests SET reminders = $2, escalated_demo = CASE WHEN $3 THEN demo_now() ELSE escalated_demo END,
@@ -17,7 +18,7 @@ export const chaseBusiness = (session: Session) => session.change(async (db, c) 
       ELSE greatest(least(demo_now() + follow_up_hours($4, 'remind_after_hours', 24), opened_demo + follow_up_hours($4, 'escalate_after_hours', 72)), demo_now()) END WHERE id = $1`, [r.id, n, first, c.id]);
   if (first) {
     await say(db, c.id, "managers", `escalated:${r.id}`, `ESCALATED: this case has waited ${waited} for ${need}. The customer has been told.`);
-    await say(db, c.id, "customer", `escalated:${r.id}`, `${business} hasn't responded for ${waited} (demo clock), so we've escalated your case to their managers. It is still waiting on ${business}. Nothing has been approved or sent.`);
+    await say(db, c.id, "customer", `escalated:${r.id}`, `${business} hasn't responded for ${waited} (demo clock), so we've escalated your case to their managers. It is still waiting on ${business}. ${unsure ? "We still can't confirm whether the last step went through." : r.reason === "approval" ? "Nothing has been approved or sent." : ""}`.trim());
   } else {
     await say(db, c.id, r.escalated_demo || (r.reason === "approval" && p?.kind !== "courier_trace") ? "managers" : "staff", `reminder:${r.id}:${n}`, `Reminder ${n}: this case has waited ${waited} for ${need}.`);
     await say(db, c.id, "customer", `reminder:${r.id}:${n}`, `Your case is still waiting on ${business}. It has been ${waited} (demo clock) and they haven't responded, so we've reminded them.`);
@@ -63,8 +64,9 @@ export async function handleDecision(session: Session): Promise<boolean> {
       return false;
     }
     if (d.choice === "decline") {
+      const unsure = (await db.query("SELECT 1 FROM actions a WHERE complaint_id = $1 AND outcome_uncertain(a)", [c.id])).rowCount;
       await moveTo(db, c.id, "DECLINED");
-      await say(db, c.id, "customer", `declined:h${d.id}`, `${await businessName(db, c.id)} has reviewed your case and decided not to go ahead. This does not count as resolved. If you disagree, you can tell us and we'll look again.`);
+      await say(db, c.id, "customer", `declined:h${d.id}`, `${await businessName(db, c.id)} has reviewed your case and decided not to go ahead.${unsure ? " The first request to the payment provider may still go through, or may already have, and we can't confirm either." : ""} This does not count as resolved. If you disagree, you can tell us and we'll look again.`);
       return false;
     }
     if (d.choice === "propose_refund" || d.choice === "propose_replacement") {

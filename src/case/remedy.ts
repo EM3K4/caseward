@@ -30,12 +30,46 @@ export async function backToInvestigation(db: Db, c: Case, hadApproval: boolean)
   await say(db, c.id, "customer", `stale:${pass}`, "New information came in, so we're checking your case again before anything goes ahead. Your case is with CASEWARD.");
 }
 
+const when = (t: Date | string) => `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+/** What a manager last learned from the provider about this action. */
+const lastWord = async (db: Db, a: Action) => (await db.query<{ told_real: Date; told_by: string; provider_reference: string; finding: string }>("SELECT told_real, told_by, provider_reference, finding FROM provider_confirmations WHERE action_key = $1 AND handled_how = 'applied' ORDER BY id DESC LIMIT 1", [a.action_key])).rows[0];
+
+/** An answer from a dispatcher that had been replaced is evidence only. Here the business and the customer are told what it means. The record isn't touched. */
+export const tellLateAnswers = (session: Session) => session.change(async (db, c) => {
+  if (["ACTION_IN_PROGRESS", "HUMAN_REVIEW"].includes(c.status) && (await currentAction(db, c.id))?.news) return false; // first what the record says, then what a late answer adds
+  const rows = (await db.query("SELECT * FROM (SELECT e.id, e.payload, late_news(e) AS news FROM evidence e WHERE complaint_id = $1 AND source = 'late_answer') x WHERE news IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages WHERE complaint_id = $1 AND dedupe_key = concat('staff:late:', x.id, ':', news)) ORDER BY id", [c.id])).rows;
+  for (const { id, payload: p, news } of rows) {
+    const a = (await db.query<Action>("SELECT * FROM actions WHERE action_key = $1", [p.action])).rows[0]!, what = await wording(db, a), party = partyFor(a), business = await businessName(db, c.id), f = await lastWord(db, a), key = `late:${id}:${news}`;
+    const accepted = `the ${party} accepted CASEWARD's request for ${what} (reference ${p.ref}). That was on ${when(p.answered_at)}, and it reached us late`, sent = `CASEWARD's earlier request for ${what} was sent late, around ${when(p.answered_at)}, and its outcome is unclear`;
+    const withThem = c.status === "HUMAN_REVIEW" && a.round === c.round; // otherwise the case has moved on, and there is nowhere to record it
+    const check = `Look for it in the ${party}'s records${withThem ? " and record what they say" : ""}. CASEWARD won't send anything more for this order.`, nothingToDo = `You don't need to do anything. We've asked ${business} to check with the ${party}.${withThem ? " Your case stays open and is waiting on them." : ""}`;
+    const before = f ? `${f.told_by} said on ${when(f.told_real)} that it had not been carried out (reference ${f.provider_reference})` : "It was recorded as not carried out";
+    const staff: Record<string, string> = {
+      accepted: `We now have a report that ${accepted}. The record stays unclear until someone confirms it. Don't arrange another payment. ${check}`,
+      contradicted: `Two reports disagree about ${what}. ${before}. Since then, we've learned that ${accepted}. It may well have gone through, so don't pay the customer another way. ${check}`,
+      sent_late: `${before}. But ${sent}. It may have gone through after that, so don't pay the customer another way before you've checked. ${check}`,
+      did_not_happen: `CASEWARD's earlier request for ${what} is accounted for: ${p.answer === "refused" ? `the ${party} refused it` : "it was never sent"}. CASEWARD won't send it again. Record what the ${party} says before arranging it another way.`,
+      maybe_twice: `The customer may have been paid twice. ${what[0]!.toUpperCase()}${what.slice(1)} is recorded as done under reference ${a.provider_ref}${f?.finding === "settled_directly" ? ", paid by you directly" : ""}. But ${p.answer === "accepted" ? `we've learned that ${accepted}` : sent}. Check with the ${party} whether these are one payment or two. CASEWARD won't send anything more for this order.`,
+      denied: `The record says that ${what} was carried out (reference ${a.provider_ref}), because ${f?.told_by} said so. But the request we sent ${p.answer === "refused" ? "was refused" : "never left CASEWARD"}. ${check}`,
+    };
+    const customer: Record<string, string> = {
+      accepted: `We've had a report that the ${party} accepted the request for ${what}. It isn't confirmed yet. ${nothingToDo}`,
+      contradicted: `Earlier, we told you that the ${party} had no record of ${what}. Since then we've had a report that they accepted it. It isn't confirmed yet. ${nothingToDo}`,
+      maybe_twice: `We've had another report about ${what}, and it doesn't match what we told you earlier. ${nothingToDo}`,
+      denied: `We've had another report about ${what}, and it doesn't match what we told you earlier. ${nothingToDo}`,
+    };
+    await say(db, c.id, "staff", key, staff[news]!);
+    if (customer[news]) await say(db, c.id, "customer", key, customer[news]);
+  }
+  return rows.length > 0;
+});
+
 const neverSent: Record<string, string> = {
   not_authorised: "The person who approved this no longer has authority, so nothing was sent. The case needs a fresh decision.",
   could_not_send: "The provider could not be reached after several tries. Nothing was sent. The case needs a fresh decision.",
-  already_used: "CASEWARD already used its one chance to send something for this order, so nothing was sent now. If money is still owed, settle it with the payment provider directly and record it here.",
+  already_used: "CASEWARD already used its one chance to send something for this order, so nothing was sent now. Before paying the customer another way, look for that earlier request in the payment provider's records.",
 };
-const unclear = "We can't tell whether the last action went through, and it won't be sent again. A manager must ask the provider what happened and record the answer, with the provider's reference.";
+const unclear = "We can't tell whether the last action went through, and it won't be sent again. It may still go through. A manager must ask the provider what happened and record the answer, with the provider's reference. Until then, don't arrange another payment.";
 
 /** Takes in what the dispatcher recorded about the current action. Repeating it changes nothing. */
 export async function takeResult(session: Session): Promise<{ status: string }> {
@@ -58,10 +92,11 @@ export async function takeResult(session: Session): Promise<{ status: string }> 
       if (a.held && a.held in neverSent) await toPerson(db, c, neverSent[a.held]!, "The decision on your case needs to be made again.");
       else await backToInvestigation(db, c, true);
     } else if (a.status === "FAILED" && going) {
-      await toPerson(db, c, `The provider refused ${await wording(db, a)}. Nothing was sent.`, "The approved step couldn't be completed.");
+      await toPerson(db, c, `The provider refused ${await wording(db, a)}. It turned the request down.`, "The approved step couldn't be completed.");
     } else if (a.status === "NOT_EXECUTED") {
-      await say(db, c.id, "staff", `not-executed:${a.action_key}`, `According to the provider, ${await wording(db, a)} was not carried out. CASEWARD won't send it again, because an earlier request can't be ruled out. Settle it with the provider directly, then record that here.`);
-      await say(db, c.id, "customer", `not-executed:${a.action_key}`, `${await businessName(db, c.id)} checked with the ${partyFor(a)}, and ${await wording(db, a)} did not go through. They need to arrange it directly. Your case stays open and is waiting on them.`);
+      const business = await businessName(db, c.id), what = await wording(db, a), f = await lastWord(db, a);
+      await say(db, c.id, "staff", `not-executed:${a.action_key}`, `${f ? `On ${when(f.told_real)}, ${f.told_by}` : `The ${partyFor(a)}`} reported no sign of ${what} at that time${f ? ` (reference ${f.provider_reference})` : ""}. CASEWARD won't send it again, and its earlier request may still go through. If you arrange it another way, check the provider's records again before you do, or the customer could be paid twice.`);
+      await say(db, c.id, "customer", `not-executed:${a.action_key}`, `${business} checked with the ${partyFor(a)}, which had no record of ${what} at that time${f ? ` (${when(f.told_real)})` : ""}. The first request may still go through, so ${business} must check again before arranging it another way. You don't need to do anything. Your case stays open and is waiting on them.`);
     }
     return a;
   });

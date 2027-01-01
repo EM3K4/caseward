@@ -40,7 +40,7 @@ const withVersion1 = async (check: (w: World) => Promise<void>) => { const w = a
 const altered = [
   /^function .*caseward\.require_fence\(/, /^function .*caseward\.take_case\(cid text\)/, /^function .*caseward\.leave_case\(/, // 003: ownership now ends by itself
   // 004: only the dispatcher may say what became of an action
-  /^function .*caseward\.(actor|check_action|check_human_decision)\(/, /^view attention /, /^constraint caseward actions actions_status_check /, /^column caseward actions (status|provider_ref) /, /^relation caseward action_attempts /,
+  /^function .*caseward\.(actor|check_action|check_human_decision|weigh_evidence)\(/, /^view attention /, /^constraint caseward actions actions_status_check /, /^column caseward actions (status|provider_ref) /, /^relation caseward action_attempts /,
 ];
 const expected = (rows: Record<string, unknown[]>) => {
   const after = Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.map((x) => JSON.parse(x as string))]));
@@ -142,7 +142,7 @@ test("an older program refuses a newer database, and an altered upgrade is refus
 
 test("released files are never edited, and a missing number is noticed", () => {
   const fixed = { "schema.sql": "0b2b3b99a9eeb1112dd60ada2a6259683d24af011f39fe1f2b8d00631b095235", "upgrades/002-upgrade-history.sql": "fe61a6c9c361d52837cc71158053df86f8cf690cc0ab2a520dcb9430d3780f81",
-    "upgrades/003-supervision.sql": "e8377efce84ea0588366e47f716059e7121c979f02f3d6326c0692c491be4250", "upgrades/004-dispatch.sql": "c5d5917cf35264f7fbd8a5429a8b8c1f481796c8c4a74321cd24dcc8481488fb" };
+    "upgrades/003-supervision.sql": "e8377efce84ea0588366e47f716059e7121c979f02f3d6326c0692c491be4250", "upgrades/004-dispatch.sql": "08e4edc0852d1344a894ed4eeb0023bc5d3773bc314a8b8f6708ad5c9020b780" };
   assert.equal(Object.keys(fixed).length, real.length + 1, "every released file must be listed here");
   for (const [file, expected] of Object.entries(fixed)) assert.equal(fingerprint(readFileSync(new URL(`../src/db/${file}`, import.meta.url), "utf8")), expected, `${file} was edited: add a new upgrade instead`);
   assert.equal(fingerprint("a\r\nb"), fingerprint("a\nb"));

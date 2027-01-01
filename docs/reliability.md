@@ -82,6 +82,7 @@ Tests: `watch`, `supervisor`, `takeover` and `protection` in `tests/`. Most use 
 | Worker | Record that an approved action should happen | Send it, get a permission, hold the provider's token, or record what became of it |
 | Manager | Approve, and record what the provider told them | Make CASEWARD send again |
 | Dispatcher, in the parent | Use a permission for that one request, then record the answer | Read a table, choose an amount, or approve |
+| Dispatcher that was replaced | Hand in what it heard about the one permission it was given, as evidence | Get a permission, send, or change a refund, an order or a case |
 
 **Before each permission**, in the same transaction, the database checks again: who leads, who holds the action, the stage of the case, the evidence version, the policy copy, the exact request, the approval and the approver's authority, and every earlier permission for that order.
 
@@ -100,13 +101,27 @@ A timeout, a dropped line, an unexpected answer or a crash after permission all 
 
 - Nothing is sent again while a person has the case, or after new evidence.
 - **Without repeat protection, CASEWARD makes one request for each order, ever.** The one exception is a request that its own sender saw never leave, for example because the connection was refused.
-- A manager settles an `UNKNOWN` by recording what the provider said, who said it, when, and its reference. That never lets CASEWARD send again for the order. If the refund didn't happen, the business makes it directly and records that.
+- A manager settles an `UNKNOWN` by recording what the provider said, who said it, when, and its reference. That never lets CASEWARD send again for the order. If the provider had no record of it, CASEWARD's own request may still go through. So the business must check the provider's records again before paying another way, and say when it checked.
+- A manager can correct that record with something newer, for example that the refund did go through after all.
 - If the provider's own record later shows the refund, that record wins.
+
+### When the answer comes too late
+
+A dispatcher can freeze with a permission in its hand, be replaced, wake up, and use it. The refund happens, but that dispatcher may no longer change the record. Its answer isn't lost:
+
+1. It calls one database function, `hand_in_late`. That checks the permission, the dispatcher, the exact request, and that it no longer leads.
+2. The answer is kept as evidence, once, with the time it was given, the time it arrived and what the record said then. What a manager recorded before stays as it was.
+3. The worker that has the case now tells the business and the customer what it means: accepted after all, two reports that disagree, or a possible double payment.
+
+**This never makes anything sendable.** The function writes one line of evidence and one line of history. It changes no refund, permission, order or case status. If the evidence changes what people should believe, decisions made without it must be made again.
+
+**While a refund may still go through, nobody is told that it didn't happen.** Messages say what the provider reported and when. `viewCase` marks the case as uncertain, and shows the business a warning before it pays another way.
 
 ### What this doesn't promise
 
 - **Not "exactly once".** It promises at most one request without repeat protection, and repeats under one key with it. Whether one key means one refund is the provider's guarantee.
 - **One narrow gap remains.** A dispatcher frozen between its last check and its first byte can still send after it has lost the lead. It is the one request it had permission for. The database has already counted it, so no second one can follow. A test shows this.
+- **If that dispatcher dies before it can hand in its answer, nobody hears it.** The case stays uncertain, and the messages say so. So a real provider that has neither repeat protection nor a way to be asked must not be connected, and the database refuses to add one.
 - If a dispatcher stops between permission and sending, nothing was sent, but CASEWARD can't know that. Without repeat protection, a person must then find out.
 - The worker still reads the order and courier records, so a misbehaving worker could write down a wrong reading. It can't invent the payment provider's answer, and a refund still needs a manager.
 - The guarantees of each provider are typed in by us. A wrong entry would make these rules wrong. Only a simulated provider exists.
@@ -114,15 +129,16 @@ A timeout, a dropped line, an unexpected answer or a crash after permission all 
 
 ### R2 and R3 acceptance
 
-Three separate results, because one can hold while another fails. R4 checks each again.
+Four separate results, because one can hold while another fails. R4 checks each again.
 
 | Result | What was tested | State |
 |---|---|---|
 | **Database:** only the right login, at the right time, can change what the record says about an action | Direct attempts from every login, and by hand as the owner; altered amount, policy, currency and approval; old dispatchers' late answers | Shown locally |
 | **Dispatch:** no more requests leave than allowed | Three dispatchers at once; kills at five points; an old dispatcher waking up; redirects and dropped lines; refused connections | Shown locally |
 | **Provider:** no more refunds are made than requested | Every test above counts requests and refunds in the provider's own books, which survive restarts | Shown locally, with a simulated provider |
+| **Record:** it matches what happened, or says that it is uncertain | Late answers of every kind, before and after a manager has recorded something; from strangers; twice; a dispatcher that dies first | Shown locally |
 
-Tests: `late-sender`, `dispatch` and `providers` in `tests/`. `late-sender` is the original fault. Before the fix it ended with 2 requests and 2 refunds. Now it ends with at most 1 of each.
+Tests: `late-sender`, `late-answer`, `dispatch` and `providers` in `tests/`. `late-sender` is the original fault. Before the fix it ended with 2 requests and 2 refunds. Now it ends with at most 1 of each.
 
 ## Database upgrades
 

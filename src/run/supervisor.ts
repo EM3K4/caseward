@@ -32,7 +32,7 @@ export function supervise({ supervisorUrl, dispatch, workerEnv, limits: changes,
   type Child = { process: ChildProcess; exited: Promise<string>; gone: boolean; watch: Watch };
   let child: Child | undefined;
   let dispatcher: { tools: ReturnType<typeof createDispatcher>; ended: Promise<void> } | undefined;
-  const endDispatcher = async () => { dispatcher?.tools.stop(); await dispatcher?.ended; dispatcher = undefined; };
+  const endDispatcher = async () => { dispatcher?.tools.stop(stopping); await dispatcher?.ended; dispatcher = undefined; };
   const wakers = new Set<() => void>();
   const wake = () => { for (const w of wakers) w(); };
   /** Waits, but not past a request to stop or the loss of the lead. */
@@ -170,6 +170,6 @@ export function supervise({ supervisorUrl, dispatch, workerEnv, limits: changes,
     },
     workerPid: () => (child && !child.gone ? child.process.pid : undefined),
     epoch: () => lead?.epoch,
-    stop: async () => { stopping = true; wake(); await finished; process.off("exit", kill); },
+    stop: async () => { stopping = true; dispatcher?.tools.stop(true); wake(); await finished; process.off("exit", kill); },
   };
 }

@@ -6,7 +6,7 @@ import { codeOf, refusal, type Db } from "../db/connect.ts";
 import type { Courier } from "../providers/client.ts";
 import { decide, investigationTools } from "./investigate.ts";
 import { chaseBusiness, handleAnswer, handleApproval, handleCustomer, handleDecision } from "./people.ts";
-import { checkOutcome, currentAction, inHand, takeResult, toPerson } from "./remedy.ts";
+import { checkOutcome, currentAction, inHand, takeResult, tellLateAnswers, toPerson } from "./remedy.ts";
 import { limits, pick, spread } from "../run/limits.ts";
 import { moveTo, note, passOf, say, takeCase, type Case, type Owner, type Session } from "./session.ts";
 import { during } from "./stage.ts";
@@ -83,8 +83,8 @@ const lookAgainLater = (session: Session, options: Options) => session.db.query(
 
 /** Does the next thing the case needs. Returns true if there may be more to do straight away. */
 async function step(session: Session, options: Options): Promise<boolean> {
-  if (await chaseBusiness(session)) return true;
   const c = await read(session);
+  if (await tellLateAnswers(session) || await chaseBusiness(session)) return true;
   switch (c.status) {
     case "OPEN": case "REOPENED":
       await session.change(async (db, now) => {

@@ -108,6 +108,16 @@ describe("an answer that arrives too late", { concurrency: parallel }, () => {
       // Days go by and the business says nothing: even the reminders mustn't claim that nothing was sent
       const day = async () => { await w().advanceClock(w().web, "j", 80); await w().run(c.id); }; await day(); await day(); const since = await told(w(), c.id, "customer"); assert.ok(since.some((m) => /escalated/.test(m))); assert.doesNotMatch(since.join("\n"), falseComfort); await stillClosed(w(), x, once);
     });
+    test("it is handed in before anyone has taken over, or while a manager's record is still waiting: the contradiction still comes to light", async () => {
+      const a = await steps(() => w()).approved(); await w().work(a.id); const early = await heldUp(w(), a); await early.wake(); assert.equal((await lateEvidence(w(), a.id))[0]?.payload.record_said, "SENDING"); await w().run(a.id);
+      assert.deepEqual([(await w().action(a.id)).status, await w().status(a.id)], ["UNKNOWN", "HUMAN_REVIEW"]); assert.match(await last(w(), a.id), /accepted/); assert.match(await last(w(), a.id, "customer"), /accepted/);
+      const c = await replaced(w()); await w().confirmWithProvider(w().web, "m1", c.key, said("not_carried_out")); await c.old.wake(); await w().run(c.id);
+      assert.equal((await w().action(c.id)).status, "NOT_EXECUTED"); assert.match(await last(w(), c.id), /disagree/); assert.match(await last(w(), c.id, "customer"), /Earlier/); await stillClosed(w(), c, once);
+    });
+    test("the business declines the case while the outcome is uncertain: the customer is told that the earlier request may still go through", async () => {
+      const c = await replaced(w()); await notCarriedOut(w(), c); await w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "decline", "We won't refund this"); await w().run(c.id); assert.equal(await w().status(c.id), "DECLINED"); assert.match(await last(w(), c.id, "customer"), /may still go through/);
+      await c.old.wake(); await w().run(c.id); assert.equal(await w().status(c.id), "DECLINED"); assert.match(await last(w(), c.id), /disagree/); assert.match(await last(w(), c.id, "customer"), /accepted/); assert.doesNotMatch(await last(w(), c.id, "customer"), /stays open/);
+    });
     test("the business wants to pay directly while the outcome is uncertain: it must check the provider's records again first", async () => {
       const c = await replaced(w()); const view = async (who: string) => (await w().viewCase(w().web, who, c.id))!; assert.match((await view("m1")).beforePaying, /provider's records/); assert.equal((await view("cu1")).beforePaying, null); await notCarriedOut(w(), c); assert.match((await view("m1")).beforePaying, /provider's records/);
       const pay = async (o: object) => { try { await w().confirmWithProvider(w().web, "m1", c.key, said("settled_directly", { reference: "BANK-2", ...o })); return "accepted"; } catch (e) { return (e as Error).message; } }, old = new Date();

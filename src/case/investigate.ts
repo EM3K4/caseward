@@ -90,7 +90,7 @@ export const decide = (session: Session) => session.change(async (db, c) => {
     await say(db, c.id, "customer", `question:${await passOf(db, c.id)}`, `${rule.question} Your case is waiting on your answer.`);
     return { outcome: "ask_customer", rule: rule.id };
   }
-  if (rule.then !== "courier_trace" && closed) return toPerson(closed === "settled" ? "This order already had a refund or replacement." : "CASEWARD already used its one chance to send something for this order, so it won't send anything more. If money is still owed, settle it with the payment provider directly and record it here.");
+  if (rule.then !== "courier_trace" && closed) return toPerson(closed === "settled" ? "This order already had a refund or replacement." : "CASEWARD already used its one chance to send something for this order, so it won't send anything more. Before paying the customer another way, look for that earlier request in the payment provider's records.");
   if (rule.then === "courier_trace" && earlier.some((a) => a.kind === "courier_trace" && a.status === "SETTLED" && a.round === c.round)) return toPerson("The courier has already been asked to trace this parcel.");
   await reached("before-proposal-saved");
   return { outcome: await propose(db, c, rule.then, `${summary} Policy version ${saved.version}, rule "${rule.id}".`, rule.id, null), rule: rule.id };
