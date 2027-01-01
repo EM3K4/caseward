@@ -22,7 +22,7 @@ describe("kinds of provider", { concurrency: parallel }, () => {
   withKind("simulated", "repeat protection and lookup", (w) => {
     test("the reply is lost: the refund is found, not sent again", async () => { const c = await unclear(w(), { loseReply: true }); await w().run(c.id); assert.deepEqual(await w().provider.count(c.orderId), once); assert.deepEqual(await state(w(), c.id), ["CONFIRMED", "FOLLOWING_UP"]); });
     test("it acts late: the same request goes again with the same key, and one refund is made", async () => {
-      const c = await unclear(w(), { executeAfterMs: 1_200 }); await w().run(c.id); await moment(1_500); await w().run(c.id); const n = await w().provider.count(c.orderId);
+      const c = await unclear(w(), { executeAfterMs: 4_000 }); await w().dispatch({ onlyCase: c.id }); await until("a refund", async () => (await w().provider.count(c.orderId)).refunds === 1); await moment(4_200); await w().run(c.id); const n = await w().provider.count(c.orderId);
       assert.equal(n.refunds, 1); assert.ok(n.requests >= 2); assert.equal(await keysSent(w(), c.orderId), 1); assert.deepEqual(await state(w(), c.id), ["CONFIRMED", "FOLLOWING_UP"]);
     });
     test("it can't be asked right now: that is not a reason to send again", async () => {
@@ -58,7 +58,11 @@ describe("kinds of provider", { concurrency: parallel }, () => {
       assert.deepEqual(await w().provider.count(c.orderId), once, "one request, however often it answers 'not found'"); assert.equal(await held(w(), c.key), "not_settled"); assert.deepEqual(await state(w(), c.id), ["UNKNOWN", "HUMAN_REVIEW"]);
       await w().provider.mode(normal); await w().run(c.id); assert.deepEqual(await state(w(), c.id), ["CONFIRMED", "FOLLOWING_UP"]); assert.deepEqual(await w().provider.count(c.orderId), once);
     });
-    test("it acts only after answering 'not found'", async () => { const c = await unclear(w(), { executeAfterMs: 1_500 }); await w().run(c.id); assert.equal((await w().action(c.id)).status, "UNKNOWN"); await until("the late refund", async () => (await w().provider.count(c.orderId)).refunds === 1); await w().run(c.id); assert.deepEqual(await w().provider.count(c.orderId), once); assert.deepEqual(await state(w(), c.id), ["CONFIRMED", "FOLLOWING_UP"]); });
+    test("it acts only after answering 'not found'", async () => {
+      const c = await unclear(w(), { executeAfterMs: 4_000 }); await w().dispatch({ onlyCase: c.id }); await until("the late refund", async () => (await w().provider.count(c.orderId)).refunds === 1); await w().run(c.id);
+      const looks = (await w().rows("SELECT result FROM action_attempts WHERE action_key = $1 AND what = 'lookup' ORDER BY id", c.key)).map((r) => r.result.split(/[: ]/)[0]); assert.equal(looks[0], "not_found"); assert.equal(looks.at(-1), "found");
+      assert.deepEqual(await w().provider.count(c.orderId), once); assert.deepEqual(await state(w(), c.id), ["CONFIRMED", "FOLLOWING_UP"]);
+    });
     test("a manager was told it didn't happen, and then it did: the provider's own record wins", async () => {
       const c = await unclear(w(), { loseReply: true, hideRecords: true }); for (let i = 0; i < 6; i++) await w().run(c.id); await w().confirmWithProvider(w().web, "m1", c.key, said("not_carried_out")); await w().run(c.id); assert.equal((await w().action(c.id)).status, "NOT_EXECUTED");
       await w().provider.mode(normal); await w().run(c.id); assert.equal((await w().action(c.id)).status, "CONFIRMED"); assert.deepEqual(await w().provider.count(c.orderId), once);
