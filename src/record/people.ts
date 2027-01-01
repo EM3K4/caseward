@@ -36,20 +36,21 @@ export const publishPolicy = (pool: pg.Pool, user: string, businessId: string, c
 export const advanceClock = (pool: pg.Pool, user: string, hours: number) => as(pool, user, (db) => db.query("UPDATE demo_clock SET ahead_by = ahead_by + make_interval(secs => $1)", [hours * 3600]));
 
 const beforePaying = "CASEWARD's own request may still go through, or may already have. Look for it in the payment provider's records before arranging it another way, or it could happen twice.";
+const beforePayingUnsent = "CASEWARD's own request was never sent, and it won't send another for this order. Before arranging it another way, look in the payment provider's records and say when you looked.";
 
 /** One case as this person may see it. A customer and a manager call the same function and get different things. */
 export const viewCase = (pool: pg.Pool, user: string, caseId: string) => as(pool, user, async (db) => {
   const c = (await db.query("SELECT c.id, c.status, c.waiting_on, c.evidence_version, c.round, b.name AS business FROM complaints c JOIN businesses b ON b.id = c.business_id WHERE c.id = $1", [caseId])).rows[0];
   if (!c) return undefined;
-  const { uncertain, business_side } = (await db.query("SELECT case_uncertain($1) AS uncertain, sees_case($1, true) AS business_side", [caseId])).rows[0];
+  const { doubt, business_side } = (await db.query("SELECT case_doubt($1) AS doubt, sees_case($1, true) AS business_side", [caseId])).rows[0];
   const all = async (sql: string) => (await db.query(sql, [caseId])).rows;
   return {
     ...c,
     waitingOn: ({ customer: "the customer", business: c.business, provider: "the courier or payment provider", caseward: "CASEWARD" } as Record<string, string>)[c.waiting_on] ?? null,
     seenByBusiness: (await all("SELECT at_real FROM acknowledgements WHERE complaint_id = $1")).length > 0,
     /** Nobody can yet say whether the refund or replacement happened. A page must never show it as not done. */
-    outcomeUncertain: uncertain as boolean,
-    beforePaying: uncertain && business_side ? beforePaying : null,
+    outcomeUncertain: doubt === "uncertain",
+    beforePaying: !doubt || !business_side ? null : doubt === "uncertain" ? beforePaying : beforePayingUnsent,
     messages: await all("SELECT audience, body FROM messages WHERE complaint_id = $1 ORDER BY id"),
     evidence: await all("SELECT source, source_kind, outcome, payload, visibility FROM evidence WHERE complaint_id = $1 ORDER BY id"),
     promises: await all("SELECT promise, owner, due_demo, status FROM commitments WHERE complaint_id = $1 ORDER BY id"),

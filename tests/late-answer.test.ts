@@ -85,6 +85,34 @@ describe("an answer that arrives too late", { concurrency: parallel }, () => {
         await stillClosed(w(), c, none);
       }
     });
+    // A request that is known never to have been sent. "It may still go through" is then wrong, for everyone and everywhere
+    const unsent: Sent = { how: "never_left", why: "connection refused" }, stillMay = /may still|may already|may have gone|can't confirm|can't yet confirm/i, neverSent = /never sent/;
+    for (const settledFirst of [false, true]) test(`nothing was sent after all, ${settledFirst ? "after a manager recorded that it didn't happen" : "while nobody knows the outcome"}: the customer is told, once, and nothing may be sent`, async () => {
+      const c = await replaced(w(), answering(w(), unsent)); if (settledFirst) await notCarriedOut(w(), c); const before = await standing(w(), c), view = async (who: string) => (await w().viewCase(w().web, who, c.id))!; assert.equal((await view("cu1")).outcomeUncertain, true, "until the answer arrives");
+      await c.old.wake(); await w().run(c.id); await w().run(c.id); assert.deepEqual(await standing(w(), c), before, "nothing but the evidence has changed");
+      const about = (await told(w(), c.id, "customer")).filter((m) => neverSent.test(m)); assert.equal(about.length, 1, "told once"); assert.equal(about[0], await last(w(), c.id, "customer"));
+      assert.match(about[0]!, /refund of INR 1,499/); assert.match(about[0]!, /can't go through later/); assert.match(about[0]!, /don't need to do anything/); assert.match(about[0]!, /stays open and is waiting on them/); assert.doesNotMatch(about[0]!, stillMay); assert.match(await last(w(), c.id), neverSent);
+      for (const who of ["m1", "cu1"]) assert.equal((await view(who)).outcomeUncertain, false, who); assert.equal((await view("cu1")).beforePaying, null);
+      // The safety rules stay as they were: a fresh look before paying another way, and nothing more from CASEWARD
+      assert.match((await view("m1")).beforePaying, /provider's records/); assert.doesNotMatch((await view("m1")).beforePaying, stillMay); if (settledFirst) assert.equal(await refusedWith(w().confirmWithProvider(w().web, "m1", c.key, said("settled_directly", { reference: `BANK-${c.id}` }))), "CW004");
+      await stillClosed(w(), c, none);
+    });
+    test("nothing was sent after all, and the manager records the provider's word after that: nobody is told again that it may go through", async () => {
+      const c = await replaced(w(), answering(w(), unsent)); await c.old.wake(); await w().run(c.id); const before = { staff: (await told(w(), c.id)).length, customer: (await told(w(), c.id, "customer")).length }; await notCarriedOut(w(), c);
+      for (const who of ["staff", "customer"] as const) { const since = (await told(w(), c.id, who)).slice(before[who]); assert.equal(since.length, 1, who); assert.match(since[0]!, neverSent); assert.doesNotMatch(since[0]!, stillMay); } await stillClosed(w(), c, none);
+    });
+    test("nothing was sent after all: reminders and a decision to decline don't bring the doubt back", async () => {
+      const c = await replaced(w(), answering(w(), unsent)); await notCarriedOut(w(), c); await c.old.wake(); await w().run(c.id); const before = (await told(w(), c.id, "customer")).length;
+      for (let i = 0; i < 2; i++) { await w().advanceClock(w().web, "j", 80); await w().run(c.id); } await w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "decline", "We won't refund this"); await w().run(c.id); assert.equal(await w().status(c.id), "DECLINED");
+      const since = (await told(w(), c.id, "customer")).slice(before); assert.ok(since.some((m) => /escalated/.test(m)) && since.some((m) => /decided not to go ahead/.test(m))); assert.doesNotMatch(since.join("\n"), stillMay); await w().run(c.id); assert.deepEqual(await w().provider.count(c.orderId), none);
+    });
+    test("nothing was sent after all, and the case was declined before we knew: the customer is told, without a promise that it's open", async () => {
+      const c = await replaced(w(), answering(w(), unsent)); await notCarriedOut(w(), c); await w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "decline", "We won't refund this"); await w().run(c.id); await c.old.wake(); await w().run(c.id);
+      assert.equal(await w().status(c.id), "DECLINED"); const customer = await last(w(), c.id, "customer"); assert.match(customer, neverSent); assert.doesNotMatch(customer, /stays open|waiting on/); assert.deepEqual(await w().provider.count(c.orderId), none);
+    });
+    test("the provider refused it: that isn't the same as never sent, so nobody says so", async () => {
+      const c = await replaced(w(), answering(w(), { how: "refused", why: "answered 422" })); await notCarriedOut(w(), c); await c.old.wake(); await w().run(c.id); assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), neverSent); assert.match(await last(w(), c.id), /refused it/);
+    });
     test("the business has already paid directly: it is warned that the customer may have been paid twice", async () => {
       const c = await replaced(w()); await notCarriedOut(w(), c); await w().confirmWithProvider(w().web, "m1", c.key, said("settled_directly", { reference: "BANK-1", checkedAt: new Date() })); await w().run(c.id); await w().answerOutcome(w().web, "cu1", c.id, "fixed"); await w().run(c.id); assert.equal(await w().status(c.id), "RESOLVED");
       const before = await standing(w(), c); await c.old.wake(); assert.ok(await w().needsAttention(c.id), "even a closed case is looked at again"); await w().run(c.id); assert.deepEqual(await standing(w(), c), before);
@@ -179,11 +207,20 @@ describe("an answer that arrives too late", { concurrency: parallel }, () => {
       assert.deepEqual([(await w().action(c.id)).status, await w().status(c.id)], ["UNKNOWN", "HUMAN_REVIEW"]); assert.equal((await w().provider.count(c.orderId)).refunds, 1, "the repeat did go through"); assert.equal((await lateEvidence(w(), c.id)).length, 1);
       assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), /accounted for/);
     });
+    test("the first request was never sent, but a repeat of it is unclear: nobody is told that nothing was sent", async () => {
+      const c = await steps(() => w()).approved(); await w().work(c.id); const old = await heldUp(w(), c, answering(w(), { how: "never_left", why: "connection refused" })); await w().provider.mode({ loseReply: true });
+      for (let i = 0; i < 8; i++) await w().dispatch({ onlyCase: c.id }); await old.wake(); await w().run(c.id); await w().provider.mode({ loseReply: false }); assert.equal((await w().provider.count(c.orderId)).refunds, 1, "the repeat did go through"); assert.equal((await lateEvidence(w(), c.id)).length, 1);
+      assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), /never sent/); assert.equal((await w().viewCase(w().web, "cu1", c.id))!.outcomeUncertain, true);
+    });
   });
   withKind("simulated-neither", "a courier trace is not a payment", (w) => {
     test("a late answer about it is kept, and nobody is warned about money", async () => {
       const c = await w().newCase({ status: "IN_TRANSIT" }); await w().work(c.id); assert.equal((await w().action(c.id)).kind, "courier_trace"); const old = await heldUp(w(), c); await w().run(c.id); await old.wake(); await w().run(c.id);
       assert.equal((await lateEvidence(w(), c.id)).length, 1); assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), /paid|payment|refund/i);
+    });
+    test("it was never sent: the customer is told so, and still nobody mentions money", async () => {
+      const c = await w().newCase({ status: "IN_TRANSIT" }); await w().work(c.id); const old = await heldUp(w(), c, answering(w(), { how: "never_left", why: "connection refused" })); await w().run(c.id); await old.wake(); await w().run(c.id);
+      assert.match(await last(w(), c.id, "customer"), /never sent/); assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), /paid|payment|refund|money/i);
     });
   });
   withKind("simulated", "a provider that protects against repeats and can be asked", (w) => {
