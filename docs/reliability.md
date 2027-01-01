@@ -75,7 +75,7 @@ Tests: `watch`, `supervisor`, `takeover` and `protection` in `tests/`. Most use 
 
 ## Sending
 
-**Where the authority to send lives:** in one database function, `begin_send`, in `src/db/upgrades/004-dispatch.sql`. It gives one numbered permission for one exact request, and saves it before anything is sent. Nothing else can give one. Only the **dispatcher** can ask, and only while its program leads.
+**Where the authority to send lives:** in one database function, `begin_send`, in `src/db/upgrades/004-dispatch.sql`. It gives one numbered permission for one exact request, and saves it before anything is sent. Nothing else can give one. Only the **dispatcher** can ask, and only while its program leads. Each permission belongs to the one dispatcher that received it, and only that one can say what became of it.
 
 | Part | Can | Can't |
 |---|---|---|

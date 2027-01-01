@@ -33,7 +33,7 @@ test("an old worker that wakes up has nothing to send with", async () => {
   const w = await world({}, undefined, "simulated-neither"), { approved } = steps(() => w), c = await approved(); await w.work(c.id);
   const db = await openClient(w.workerUrl, "old-worker"), key = (await w.action(c.id)).action_key; await db.query("SET search_path = caseward");
   try {
-    for (const sql of ["SELECT claim_send(1, $1, 'simulated-neither')", "SELECT begin_send(1, $1, 5000, 5000)"]) assert.equal(await refusedWith(db.query(sql, [key])), "42501");
+    for (const sql of ["SELECT claim_send(1, $1, 'simulated-neither')", "SELECT begin_send(1, '00000000-0000-0000-0000-000000000001', $1, 5000, 5000)"]) assert.equal(await refusedWith(db.query(sql, [key])), "42501");
     for (const status of ["SENDING", "CONFIRMED", "SETTLED"]) assert.equal(await refusedWith(db.query("UPDATE actions SET status = $2 WHERE action_key = $1", [key, status])), "42501");
     const request = (await w.one("SELECT request FROM action_outbox WHERE action_key = $1", key)).request; // it may read what will be sent, but it was never given the provider's token
     for (const headers of [{}, { authorization: "Bearer guess" }] as Record<string, string>[]) assert.equal((await fetch(`${w.provider.url}/actions`, { method: "POST", headers, body: JSON.stringify(request) })).status, 401);

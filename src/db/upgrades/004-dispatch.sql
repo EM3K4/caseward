@@ -46,6 +46,7 @@ CREATE TABLE send_permits (
   provider_key text NOT NULL,
   fingerprint text NOT NULL,
   leader_epoch bigint NOT NULL,
+  holder uuid NOT NULL,                            -- the one dispatcher it was given to. Only that one can say what became of it
   started_real timestamptz NOT NULL DEFAULT clock_timestamp(),
   outcome text CHECK (outcome IN ('accepted', 'refused', 'never_left', 'unclear')),
   detail text,
@@ -235,11 +236,11 @@ DECLARE a actions; o action_outbox; hopeless boolean; BEGIN
   END IF; END $$;
 
 -- What a new leader does before sending anything. A permission another dispatcher held may have been used, so its action becomes UNKNOWN.
-CREATE FUNCTION dispatch_begin(mine bigint, with_provider text, delays_ms int[], most int) RETURNS int LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp SET lock_timeout = '1s' AS $$
+CREATE FUNCTION dispatch_begin(mine bigint, me uuid, with_provider text, delays_ms int[], most int) RETURNS int LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp SET lock_timeout = '1s' AS $$
 DECLARE s record; n int := 0; BEGIN
   PERFORM require_lead(mine);
   IF NOT EXISTS (SELECT 1 FROM payment_providers WHERE name = with_provider) THEN RAISE EXCEPTION 'nothing is known about the provider %', with_provider USING ERRCODE = 'CW004'; END IF;
-  FOR s IN SELECT id, action_key FROM send_permits WHERE outcome IS NULL AND leader_epoch <> mine ORDER BY id LOOP
+  FOR s IN SELECT id, action_key FROM send_permits WHERE outcome IS NULL AND (leader_epoch <> mine OR holder <> me) ORDER BY id LOOP
     PERFORM hold_action(mine, s.action_key);
     UPDATE send_permits SET outcome = 'unclear', detail = 'its dispatcher stopped before recording an answer', finished_real = clock_timestamp() WHERE id = s.id;
     UPDATE actions SET status = 'UNKNOWN' WHERE action_key = s.action_key AND status = 'SENDING';
@@ -251,9 +252,9 @@ DECLARE s record; n int := 0; BEGIN
   RETURN n; END $$;
 
 -- What is due now. "open" is a permission this same dispatcher was given but hasn't accounted for.
-CREATE FUNCTION dispatch_work(mine bigint, with_provider text) RETURNS TABLE (key text, complaint text, task text, number bigint, lookup_key text) LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp AS $$ BEGIN
+CREATE FUNCTION dispatch_work(mine bigint, me uuid, with_provider text) RETURNS TABLE (key text, complaint text, task text, number bigint, lookup_key text) LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp AS $$ BEGIN
   PERFORM require_lead(mine);
-  RETURN QUERY SELECT s.action_key, a.complaint_id, 'open', s.id, NULL FROM send_permits s JOIN actions a USING (action_key) WHERE s.outcome IS NULL AND s.leader_epoch = mine
+  RETURN QUERY SELECT s.action_key, a.complaint_id, 'open', s.id, NULL FROM send_permits s JOIN actions a USING (action_key) WHERE s.outcome IS NULL AND s.leader_epoch = mine AND s.holder = me
     UNION ALL SELECT f.action_key, f.complaint_id, 'confirmation', f.id, CASE WHEN v.lookup THEN a.provider_key END FROM provider_confirmations f JOIN actions a USING (action_key) JOIN action_outbox o USING (action_key) LEFT JOIN payment_providers v ON v.name = o.provider AND v.name = with_provider WHERE f.handled_real IS NULL;
   RETURN QUERY SELECT x.action_key, x.complaint_id, x.task, NULL::bigint, x.provider_key FROM (
     SELECT o.action_key, o.complaint_id, o.next_real, a.provider_key, CASE WHEN a.status = 'INTENDED' THEN 'send' WHEN o.provider IS DISTINCT FROM with_provider THEN NULL WHEN v.lookup THEN 'look'
@@ -268,7 +269,7 @@ DECLARE a actions := hold_action(mine, key); BEGIN
 
 -- THE ONLY PLACE PERMISSION TO SEND COMES FROM. Everything that made this action right is checked again here, and the permission is saved in the same transaction.
 -- window_ms: how soon the request must begin. limit_ms: how long it may take. The lead must outlast both.
-CREATE FUNCTION begin_send(mine bigint, key text, window_ms int, limit_ms int, OUT permit bigint, OUT to_send jsonb, OUT stopped text) LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp SET lock_timeout = '1s' AS $$
+CREATE FUNCTION begin_send(mine bigint, me uuid, key text, window_ms int, limit_ms int, OUT permit bigint, OUT to_send jsonb, OUT stopped text) LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp SET lock_timeout = '1s' AS $$
 DECLARE a actions := hold_action(mine, key); o action_outbox; c complaints; p proposals; k case_policies; v payment_providers; needed interval := make_interval(secs => (window_ms + limit_ms) / 1000.0); BEGIN
   SELECT * INTO o FROM action_outbox WHERE action_key = key FOR UPDATE; SELECT * INTO c FROM complaints WHERE id = a.complaint_id; SELECT * INTO p FROM proposals WHERE id = a.proposal_id;
   SELECT * INTO k FROM case_policies WHERE complaint_id = c.id; SELECT * INTO v FROM payment_providers WHERE name = o.provider;
@@ -291,8 +292,8 @@ DECLARE a actions := hold_action(mine, key); o action_outbox; c complaints; p pr
     IF a.status = 'INTENDED' THEN UPDATE actions SET status = 'CANCELLED' WHERE action_key = key; END IF; -- an UNKNOWN one stays UNKNOWN
     PERFORM tell_worker(key, stopped); RETURN; END IF;
 
-  INSERT INTO send_permits (action_key, once, provider, account, repeat_protected, provider_key, fingerprint, leader_epoch)
-    VALUES (key, only_once(a), v.name, v.account, v.protected_for IS NOT NULL, a.provider_key, o.fingerprint, mine) RETURNING id INTO permit;
+  INSERT INTO send_permits (action_key, once, provider, account, repeat_protected, provider_key, fingerprint, leader_epoch, holder)
+    VALUES (key, only_once(a), v.name, v.account, v.protected_for IS NOT NULL, a.provider_key, o.fingerprint, mine, me) RETURNING id INTO permit;
   UPDATE actions SET status = 'SENDING' WHERE action_key = key;
   to_send := o.request; END $$;
 
@@ -307,10 +308,10 @@ CREATE FUNCTION save_report(a actions, ref text, settled boolean, result jsonb) 
   UPDATE action_outbox SET tries = 0, next_real = clock_timestamp() WHERE action_key = a.action_key; PERFORM tell_worker(a.action_key, NULL); END $$; -- to the back of the queue
 
 -- What became of a permission. Only the dispatcher that was given it can say, and only while it still leads.
-CREATE FUNCTION record_send(mine bigint, permit bigint, how text, ref text, settled boolean, result jsonb, why text, delays_ms int[], most int) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp SET lock_timeout = '1s' AS $$
+CREATE FUNCTION record_send(mine bigint, me uuid, permit bigint, how text, ref text, settled boolean, result jsonb, why text, delays_ms int[], most int) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp SET lock_timeout = '1s' AS $$
 DECLARE s send_permits; a actions; BEGIN
   SELECT * INTO s FROM send_permits WHERE id = permit; a := hold_action(mine, s.action_key);
-  IF s.leader_epoch <> mine THEN RAISE EXCEPTION 'another dispatcher was given this permission' USING ERRCODE = 'CW003'; END IF;
+  IF s.leader_epoch <> mine OR s.holder <> me THEN RAISE EXCEPTION 'another dispatcher was given this permission' USING ERRCODE = 'CW003'; END IF;
   SELECT * INTO s FROM send_permits WHERE id = permit FOR UPDATE; IF s.outcome IS NOT NULL THEN RETURN; END IF; -- already recorded: the earlier reply was lost
   UPDATE send_permits SET outcome = how, detail = left(why, 200), finished_real = clock_timestamp() WHERE id = permit;
   INSERT INTO action_attempts (action_key, what, result) VALUES (a.action_key, 'send', left(how || ': ' || why, 200));
@@ -358,8 +359,8 @@ ALTER TABLE actions DISABLE TRIGGER USER;
 INSERT INTO action_outbox (action_key, complaint_id, request, fingerprint, evidence_version, policy_version, policy_sha256, approval_id, provider)
   SELECT a.action_key, a.complaint_id, request_for(a), fingerprint_of(request_for(a)), p.evidence_version, k.version, k.sha256, a.approval_id, CASE WHEN a.status NOT IN ('INTENDED', 'CANCELLED') THEN 'simulated' END
   FROM actions a JOIN proposals p ON p.id = a.proposal_id JOIN case_policies k ON k.complaint_id = a.complaint_id;
-INSERT INTO send_permits (action_key, once, provider, account, repeat_protected, provider_key, fingerprint, leader_epoch, started_real, outcome, detail, finished_real)
-  SELECT a.action_key, only_once(a), 'simulated', 'demo', true, a.provider_key, fingerprint_of(request_for(a)), 0, a.updated_real,
+INSERT INTO send_permits (action_key, once, provider, account, repeat_protected, provider_key, fingerprint, leader_epoch, holder, started_real, outcome, detail, finished_real)
+  SELECT a.action_key, only_once(a), 'simulated', 'demo', true, a.provider_key, fingerprint_of(request_for(a)), 0, '00000000-0000-0000-0000-000000000000', a.updated_real,
     CASE WHEN a.status IN ('CONFIRMED', 'SETTLED') THEN 'accepted' WHEN a.status = 'FAILED' AND EXISTS (SELECT 1 FROM action_attempts t WHERE t.action_key = a.action_key AND t.result LIKE 'refused%') THEN 'refused' ELSE 'unclear' END,
     'sent by a worker, before only the dispatcher could send', now() FROM actions a WHERE a.status NOT IN ('INTENDED', 'CANCELLED');
 UPDATE actions SET status = 'UNKNOWN' WHERE status = 'SENDING';
@@ -387,10 +388,10 @@ CREATE POLICY web_read ON provider_confirmations FOR SELECT TO caseward_web USIN
 CREATE POLICY web_write ON provider_confirmations FOR INSERT TO caseward_web WITH CHECK (given_by = me());
 
 REVOKE EXECUTE ON FUNCTION request_for(actions), fingerprint_of(jsonb), only_once(actions), may_have_left(text), order_closed(text), hand_over(), check_outbox(), check_permit(), check_source(), check_confirmation(), cancel_unsent(text), news_read(text, text),
-  hold_action(bigint, text), tell_worker(text, text), not_settled(text, int[], int), dispatch_begin(bigint, text, int[], int), dispatch_work(bigint, text), claim_send(bigint, text, text), begin_send(bigint, text, int, int), save_report(actions, text, boolean, jsonb),
-  record_send(bigint, bigint, text, text, boolean, jsonb, text, int[], int), record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int) FROM PUBLIC;
+  hold_action(bigint, text), tell_worker(text, text), not_settled(text, int[], int), dispatch_begin(bigint, uuid, text, int[], int), dispatch_work(bigint, uuid, text), claim_send(bigint, text, text), begin_send(bigint, uuid, text, int, int), save_report(actions, text, boolean, jsonb),
+  record_send(bigint, uuid, bigint, text, text, boolean, jsonb, text, int[], int), record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION order_closed(text), cancel_unsent(text), news_read(text, text) TO caseward_worker;
 -- The dispatcher's login can run these functions and nothing else. It can't read or write a single table.
 GRANT USAGE ON SCHEMA caseward TO caseward_dispatcher;
-GRANT EXECUTE ON FUNCTION dispatch_begin(bigint, text, int[], int), dispatch_work(bigint, text), claim_send(bigint, text, text), begin_send(bigint, text, int, int), record_send(bigint, bigint, text, text, boolean, jsonb, text, int[], int),
+GRANT EXECUTE ON FUNCTION dispatch_begin(bigint, uuid, text, int[], int), dispatch_work(bigint, uuid, text), claim_send(bigint, text, text), begin_send(bigint, uuid, text, int, int), record_send(bigint, uuid, bigint, text, text, boolean, jsonb, text, int[], int),
   record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int) TO caseward_dispatcher;

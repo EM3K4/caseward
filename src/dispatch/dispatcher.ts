@@ -1,6 +1,7 @@
 // The only part of CASEWARD that can send a refund. It runs in the parent program, and only while that parent leads.
 // It decides nothing. The database gives it one numbered permission for one exact request, or doesn't. See src/db/upgrades/004-dispatch.sql.
 // No page, message or worker can ask it for anything: it only reads what the database says is due.
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { codeOf, openPool, refusal } from "../db/connect.ts";
 import { pick, spread, type Limits } from "../run/limits.ts";
@@ -26,12 +27,14 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
   const ask = async (sql: string, ...values: unknown[]) => (await pool.query(`SELECT * FROM caseward.${sql} AS answer`, values)).rows;
   const delays = () => limits.retry.map((ms) => Math.round(spread(ms)));
   const reason = (error: unknown) => codeOf(error) ?? (error as { code?: string }).code ?? (error as Error).name; // never the message: it could hold a login
+  // This one dispatcher. A lead's number isn't enough: only the dispatcher that was given a permission knows whether it used it
+  const me = randomUUID();
   // What became of each request this dispatcher was permitted to send, until the database has it
   const results = new Map<string, Sent>();
 
   const save = async (permit: string, sent: Sent) => {
     const found = sent.how === "accepted" ? sent : undefined;
-    const put = (s: Sent) => ask("record_send($1, $2, $3, $4, $5, $6, $7, $8, $9)", epoch, permit, s.how, found?.ref ?? null, found?.settled ?? false, found?.result ?? null, s.why, delays(), MOST);
+    const put = (s: Sent) => ask("record_send($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", epoch, me, permit, s.how, found?.ref ?? null, found?.settled ?? false, found?.result ?? null, s.why, delays(), MOST);
     try { await put(sent); } catch (error) {
       if (codeOf(error) !== "23505") throw error;
       results.set(permit, { how: "unclear", why: "its reference belongs to another action" }); await put(results.get(permit)!);
@@ -44,7 +47,7 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
     if (!(await ask("claim_send($1, $2, $3)", epoch, key, provider))[0].answer) return;
     await reached("claimed");
     const asked = moment();
-    const { permit, to_send, stopped } = (await ask("begin_send($1, $2, $3, $4)", epoch, key, limits.permit, limits.send))[0] as { permit: string | null; to_send: Request; stopped: string | null };
+    const { permit, to_send, stopped } = (await ask("begin_send($1, $2, $3, $4, $5)", epoch, me, key, limits.permit, limits.send))[0] as { permit: string | null; to_send: Request; stopped: string | null };
     if (!permit) { if (stopped !== "lead_ending") log(`not sent (${stopped})`); return; }
     results.set(permit, { how: "unclear", why: "interrupted while sending" }); // whatever happens from here on, it isn't "never sent"
     await reached("permitted");
@@ -78,7 +81,7 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
   const lost = (error: unknown) => codeOf(error) === refusal.outdatedWorker;
   /** Does everything that is due, one thing at a time. Says how much there was. */
   async function tick(): Promise<number> {
-    const due = ((await ask("dispatch_work($1, $2)", epoch, provider)) as Work[]).filter((w) => !onlyCase || w.complaint === onlyCase);
+    const due = ((await ask("dispatch_work($1, $2, $3)", epoch, me, provider)) as Work[]).filter((w) => !onlyCase || w.complaint === onlyCase);
     for (const work of due) {
       if (!leading()) break;
       try { await handle(work); } catch (error) {
@@ -94,7 +97,7 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
   const pause = (ms: number) => new Promise<void>((done) => { const t = setTimeout(done, ms); wake = () => { clearTimeout(t); done(); }; });
   return {
     /** Before anything else: whatever an earlier dispatcher may have sent becomes UNKNOWN. */
-    begin: async () => { const n = (await ask("dispatch_begin($1, $2, $3, $4)", epoch, provider, delays(), MOST))[0].answer as number; if (n) log(`${n} action(s) may have been sent by an earlier dispatcher: now UNKNOWN`); return n; },
+    begin: async () => { const n = (await ask("dispatch_begin($1, $2, $3, $4, $5)", epoch, me, provider, delays(), MOST))[0].answer as number; if (n) log(`${n} action(s) may have been sent by an earlier dispatcher: now UNKNOWN`); return n; },
     tick,
     run: async () => {
       for (let bad = 0; !stopping && leading();) {

@@ -20,13 +20,13 @@ describe("handing over and checking again", { concurrency: false }, () => {
     for (const [url, mayRun] of [[w.workerUrl, false], [w.supervisorUrl, false], [w.dispatcherUrl, true]] as const) {
       const db = await openClient(url, "test"); await db.query("SET search_path = caseward");
       try {
-        for (const call of ["dispatch_begin(0, 'simulated', '{1}', 5)", "dispatch_work(0, 'simulated')", `claim_send(0, '${c.key}', 'simulated')`, `begin_send(0, '${c.key}', 1, 1)`, `record_look(0, '${c.key}', 'found', 'X', true, NULL, '', '{1}', 5, 1)`])
+        for (const call of ["dispatch_begin(0, '00000000-0000-0000-0000-000000000001', 'simulated', '{1}', 5)", "dispatch_work(0, '00000000-0000-0000-0000-000000000001', 'simulated')", `claim_send(0, '${c.key}', 'simulated')`, `begin_send(0, '00000000-0000-0000-0000-000000000001', '${c.key}', 1, 1)`, "record_send(0, '00000000-0000-0000-0000-000000000001', 1, 'never_left', NULL, false, NULL, '', '{1}', 5)", `record_look(0, '${c.key}', 'found', 'X', true, NULL, '', '{1}', 5, 1)`])
           assert.equal(await refusedWith(db.query(`SELECT ${call}`)), mayRun ? "CW003" : "42501", call); // even the dispatcher's needs the number of the present lead
         assert.equal(await refusedWith(db.query("INSERT INTO send_permits (action_key, once, provider, account, repeat_protected, provider_key, fingerprint, leader_epoch) VALUES ($1, 'x', 'simulated', 'demo', true, 'x', 'x', 1)", [c.key])), "42501");
         if (mayRun) for (const t of tables) { assert.equal(await refusedWith(db.query(`SELECT 1 FROM ${t}`)), "42501", t); assert.equal(await refusedWith(db.query(`DELETE FROM ${t}`)), "42501", t); }
       } finally { await db.end(); }
     }
-    assert.equal(await refusedWith(w.as(w.web, "m1", (db) => db.query("SELECT begin_send(0, $1, 1, 1)", [c.key]))), "42501", "nor can a manager's page");
+    assert.equal(await refusedWith(w.as(w.web, "m1", (db) => db.query("SELECT begin_send(0, '00000000-0000-0000-0000-000000000001', $1, 1, 1)", [c.key]))), "42501", "nor can a manager's page");
     for (const [status, code] of [["SENDING", "CW002"], ["CONFIRMED", "CW004"], ["SETTLED", "CW004"], ["FAILED", "CW004"]]) assert.equal(await refusedWith(w.admin.query("UPDATE caseward.actions SET status = $2 WHERE action_key = $1", [c.key, status])), code, "nor the database's owner, by hand");
     assert.deepEqual(await w.provider.count(c.orderId), none); await w.run(c.id);
   });
