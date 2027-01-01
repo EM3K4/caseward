@@ -7,13 +7,13 @@ import { leadAndDispatch, moment, parallel, quick, refusedWith, slowly, startDis
 
 const hosted = parallel === 1, kinds: Kind[] = ["simulated", "simulated-keys-only", "simulated-lookup-only", "simulated-neither"], seed = Number(process.env.R4_SEED ?? 20270101);
 const protects = (k: Kind) => /^simulated(-keys-only)?$/.test(k), answers = (k: Kind) => /^simulated(-lookup-only)?$/.test(k);
-type Case = { id: string; orderId: string };
+type Case = { id: string; orderId: string }; const calm = { loseReply: false, down: false, replyAfterMs: 0, executeAfterMs: 0, hideRecords: false };
 const ready = async (w: World) => { const c = await steps(() => w).approved(); await w.work(c.id); assert.equal((await w.action(c.id)).status, "INTENDED"); return c; };
 const clean = async (w: World, note = "") => { const a = await audit(w); assert.deepEqual(a.wrong, [], note); return a; };
 /** What a truthful manager would record: what the provider's books show at this moment. */
 const tellTruth = async (w: World, c: Case) => { const [e] = await w.provider.ledger(c.orderId), a = await w.action(c.id); return refusedWith(w.confirmWithProvider(w.web, "m1", a.action_key, { finding: e ? "carried_out" : "not_carried_out", reference: e?.ref ?? `TICKET-${c.orderId}-${Date.now()}`, toldBy: "Provider support", toldAt: new Date(), statement: "They looked it up" })); };
 /** Calm again: whatever is left gets finished by an undisturbed dispatcher and worker. */
-const settle = async (w: World, cases: Case[]) => { await w.provider.mode({ loseReply: false, down: false, replyAfterMs: 0, executeAfterMs: 0, hideRecords: false }); await leadAndDispatch(w); for (let i = 0; i < 2; i++) for (const c of cases) await w.run(c.id); };
+const settle = async (w: World, cases: Case[]) => { await w.provider.mode(calm); await leadAndDispatch(w); for (let i = 0; i < 2; i++) for (const c of cases) await w.run(c.id); };
 
 describe("R4 dispatch: frozen at each point, replaced, then woken past its last check", { concurrency: parallel }, () => {
   for (const kind of kinds) test(`provider "${kind}"`, async (t) => {
@@ -33,6 +33,8 @@ describe("R4 dispatch: a storm of random disasters", { concurrency: parallel }, 
   for (const [k, kind] of kinds.entries()) test(`three dispatchers, provider "${kind}"`, async (t) => {
     const w = await world({}, undefined, kind), r = random(seed + k), did: Record<string, number> = {}, note = `seed ${seed}`, points = ["before-claim", "claimed", "permitted", "answered", "recorded", "looked"]; try {
       const cases: Case[] = []; for (let i = 0; i < (hosted ? 5 : 10); i++) cases.push(await ready(w));
+      await w.admin.query("UPDATE caseward.action_outbox SET next_real = now() + make_interval(secs => $1 * random())", [slowly(11_000) / 1000]); // they fall due one by one, all through the storm
+      const trouble = (m: object) => { void w.provider.mode(m).catch(() => {}); setTimeout(() => void w.provider.mode(calm).catch(() => {}), slowly(300 + r.below(700))).unref(); };
       type D = ReturnType<typeof startDispatcher>; const all: D[] = [], gone = (d: D) => d.child.exitCode !== null || d.child.signalCode !== null, frozen = new Set<D>();
       const start = () => { const roll = r.next(), d = startDispatcher(w, roll < 0.35 ? { killAt: r.pick(points) } : roll < 0.6 ? { pauseAt: r.pick(points), pastLastCheck: true } : { pastLastCheck: true }); all.push(d); return d; };
       for (let i = 0; i < (hosted ? 2 : 3); i++) start();
@@ -41,8 +43,7 @@ describe("R4 dispatch: a storm of random disasters", { concurrency: parallel }, 
         ["freeze", () => { const d = r.pick(all.filter((x) => !gone(x)).concat(all[0]!)); if (!gone(d)) { d.child.kill("SIGSTOP"); frozen.add(d); } }],
         ["wake", () => { for (const d of frozen) if (!gone(d)) { d.child.kill("SIGCONT"); if (d.child.connected) d.child.send("carry on"); } frozen.clear(); }],
         ["cut the database lines", () => w.admin.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename IN ('caseward_dispatcher', 'caseward_supervisor') AND datname = current_database()").catch(() => {})],
-        ["provider loses replies", () => w.provider.mode({ loseReply: true })], ["provider is slow", () => w.provider.mode({ replyAfterMs: slowly(r.pick([300, 900, 1_500])) })], ["provider acts late", () => w.provider.mode({ executeAfterMs: slowly(r.pick([200, 1_000])) })], ["provider is down", () => w.provider.mode({ down: true })], ["provider hides its records", () => w.provider.mode({ hideRecords: true })],
-        ["provider recovers", () => w.provider.mode({ loseReply: false, down: false, replyAfterMs: 0, executeAfterMs: 0, hideRecords: false })],
+        ["provider loses replies", () => trouble({ loseReply: true })], ["provider is slow", () => trouble({ replyAfterMs: slowly(r.pick([300, 900, 1_500])) })], ["provider acts late", () => trouble({ executeAfterMs: slowly(r.pick([200, 1_000])) })], ["provider is down", () => trouble({ down: true })], ["provider hides its records", () => trouble({ hideRecords: true })],
         ["a customer writes", () => refusedWith(w.customerReply(w.web, "cu1", r.pick(cases).id, "Any news?"))], ["a manager passes on the provider's word", () => tellTruth(w, r.pick(cases))], ["a manager tries to send again", async () => { const c = r.pick(cases); return refusedWith(w.decideCase(w.web, "m1", c.id, await w.evidenceVersion(c.id), r.pick(["confirm_not_sent", "propose_refund"]), "Again")); }],
       ];
       for (const end = Date.now() + slowly(14_000); Date.now() < end; await new Promise((x) => setTimeout(x, slowly(60 + r.below(220))))) {
@@ -51,7 +52,7 @@ describe("R4 dispatch: a storm of random disasters", { concurrency: parallel }, 
       await disasters[2]![1](); await new Promise((x) => setTimeout(x, slowly(1_500))); for (const d of all) await d.stop(); await settle(w, cases); const a = await clean(w, note), ends: Record<string, number> = {};
       for (const c of cases) { const n = await w.provider.count(c.orderId), key = `${(await w.action(c.id)).status} ${n.requests}/${n.refunds}`; ends[key] = (ends[key] ?? 0) + 1; if (!protects(kind)) assert.ok(n.requests <= 1, `${c.orderId}, ${note}`); }
       t.diagnostic(`evidence: ${note}; ${all.length} dispatchers; ${Object.values(did).reduce((x, y) => x + y, 0)} disasters ${JSON.stringify(did)}; ${a.permits} permissions, ${a.requests} requests, ${a.refunds} refunds for ${a.orders} orders; record and requests/refunds: ${JSON.stringify(ends)}; refunded but shown as uncertain: ${a.uncertain}`);
-      assert.ok(a.permits > 0 && a.requests > 0, "the storm must have let something through, or it proves nothing");
+      assert.ok(a.refunds > 0, "the storm must have let something through, or it proves nothing");
     } finally { await w.close(); }
   });
 });

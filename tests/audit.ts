@@ -87,7 +87,7 @@ export function cutAt(pool: pg.Pool, n: number, when: "before" | "after") {
     if (now) { cut = true; client.connection.stream.destroy(); throw broken(); }
     return answer;
   };
-  const connect = async () => { if (cut) throw broken(); const client = await pool.connect(); return new Proxy(client, { get: (t: any, k) => k === "query" ? (...args: any[]) => ask(t, args) : typeof t[k] === "function" ? t[k].bind(t) : t[k] }); };
+  const connect = async () => { if (cut) throw broken(); const client = await pool.connect(); return new Proxy(client, { get: (t: any, k) => k === "release" ? (gone?: any) => t.release(cut || gone) : k === "query" ? (...args: any[]) => ask(t, args) : typeof t[k] === "function" ? t[k].bind(t) : t[k] }); };
   const proxy = { connect, query: async (...args: any[]) => { const c = await connect(); try { return await c.query(...args); } finally { c.release(cut); } } };
   return { pool: proxy as unknown as pg.Pool, mend: () => { cut = false; n = -1; }, reached: () => seen.length >= n && n > 0, statements: () => seen };
 }

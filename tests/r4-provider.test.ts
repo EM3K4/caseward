@@ -62,12 +62,12 @@ describe("R4 provider: a network that loses, delays, swaps and garbles", { concu
 
 test("R4 provider: its guarantees, tried out one by one. This is the check any provider must pass before it is connected", async (t) => {
   for (const kind of hosted ? kinds.slice(0, 1).concat(kinds.slice(3)) : kinds) {
-    const p = await startProvider(undefined, kind), keys = /^simulated(-keys-only)?$/.test(kind), look = /^simulated(-lookup-only)?$/.test(kind), ask = (key: string, amount = 100) => p.payments.send({ key, kind: "refund", orderId: `O-${key}`, amount, currency: "INR" }, () => true), made = async (key: string) => (await p.ledger(`O-${key}`)).length;
+    const p = await startProvider(undefined, kind), keys = /^simulated(-keys-only)?$/.test(kind), look = /^simulated(-lookup-only)?$/.test(kind), about = (key: string, amount = 100) => ({ key, kind: "refund", orderId: `O-${key}`, amount, currency: "INR" }), ask = (key: string, amount = 100) => p.payments.send(about(key, amount), () => true), made = async (key: string) => (await p.ledger(`O-${key}`)).length;
     try {
       const a = await ask("one"), b = await ask("one"); assert.equal(await made("one"), keys ? 1 : 2, "the same request again"); if (keys) assert.ok(a.how === "accepted" && b.how === "accepted" && a.ref === b.ref, "a repeat gets the first answer");
       await Promise.all(Array.from({ length: 8 }, () => ask("many"))); assert.equal(await made("many"), keys ? 1 : 8, "eight at the same moment");
       if (keys) { const c = await ask("one", 999); assert.equal(c.how, "unclear", "the same key for another amount is never accepted"); assert.equal(await made("one"), 1); }
-      const seen = await p.payments.find({ key: "one" }), none = await p.payments.find({ key: "never" }); assert.deepEqual([seen.how, none.how], look ? ["found", "not_found"] : ["unavailable", "unavailable"]);
+      const seen = await p.payments.find(about("one")), none = await p.payments.find(about("never")); assert.deepEqual([seen.how, none.how], look ? ["found", "not_found"] : ["unavailable", "unavailable"]);
     } finally { p.child.kill("SIGKILL"); }
   }
   t.diagnostic("evidence: repeats one after another, eight at once, the same key for another amount, and asking about a known and an unknown key. All against the SIMULATED provider: a real one must be tried in the same way");
