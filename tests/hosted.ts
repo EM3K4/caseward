@@ -28,9 +28,18 @@ if (process.env.CHECK_MODE === "live") { await import("./hosted-live.ts"); await
 
 // "file" or "file:part". Large files run in parts, each in its own process, so the free plan's memory is enough.
 const parts = { dispatch: ["handing over and checking again", "several senders at once", "the dispatcher is killed (before|permitted)", "the whole program is asked", "one call is at most one request"],
-  recovery: ["one refund, wherever", "owning a case", "Omega's tables|the refund happens|provider down|new evidence|the provider refuses", "a connection cut|the simulated provider keeps", "every worker connection"] } as Record<string, string[]>;
+  recovery: ["one refund, wherever", "owning a case", "Omega's tables|the refund happens|provider down|new evidence|the provider refuses", "a connection cut|the simulated provider keeps|database cut off|no lasting disk", "every worker connection"] } as Record<string, string[]>;
 const all = ["late-sender", "late-answer", "authority", "dispatch", "providers", "old-program", "supervisor", "takeover", "real-limits", "protection", "upgrades", "watch", "rules", "journey", "recovery", "workers", "random-kills"];
 const files = (process.env.CHECK_FILES?.split(",").filter((f) => all.includes(f)) ?? all).flatMap((f) => parts[f]?.map((p) => `${f}:${p}`) ?? [f]), lines: string[] = [proof], started = Date.now();
+/** Every test must belong to exactly one part, or it would be left out without a word. The names are read from the file. */
+for (const f of new Set(files.filter((x) => x.includes(":")).map((x) => x.split(":")[0]!))) {
+  const source = readFileSync(join(root, `tests/${f}.test.ts`), "utf8").split("\n"); let group = "";
+  for (const line of source) {
+    const g = /^describe\(["`](.+?)["`], /.exec(line)?.[1]; if (g) group = g;
+    const t = /^ +(?:for \(.*?\) )?test\((["`])(.+?)\1, /.exec(line)?.[2]; if (!t || t.startsWith("${half")) continue; // the two halves are named in the parts themselves
+    const n = parts[f]!.filter((p) => new RegExp(p).test(`${group} ${t}`)).length; if (n !== 1) throw new Error(`${f}: "${group} ${t}" is in ${n} parts`);
+  }
+}
 let state = "running";
 const seconds = () => Math.round((Date.now() - started) / 1000);
 const memory = watchMemory();
