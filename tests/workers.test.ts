@@ -32,7 +32,8 @@ describe("several workers", () => {
   });
 
   for (const otherMachine of [false, true]) for (const pauseAt of ["after-sending-mark", "courier-read"])
-    test(`a cut-off worker is still running when another takes its case (paused at: ${pauseAt}, ${otherMachine ? "on another machine" : "same machine"})`, async () => {
+    test(`a cut-off worker is still running when another takes its case (paused at: ${pauseAt}, ${otherMachine ? "on another machine" : "same machine"})`, async (t) => {
+      const asked = async () => (await w.provider.control("ledger")).requests as number, before = await asked();
       const c = pauseAt === "courier-read" ? await w.newCase() : await approvedByWorker();
       const old = startWorker(w, c.id, { pauseAt, otherMachine });
       await until("the old worker to pause", () => old.points().at(-1) === pauseAt);
@@ -48,5 +49,6 @@ describe("several workers", () => {
       assert.deepEqual(await count(), saved, "it could not add anything to the record");
       assert.deepEqual(await w.rows("SELECT id, record FROM omega.omega_workflow_runs WHERE record->'metadata'->>'threadId' LIKE $1 ORDER BY id", `${c.id}:%`), workflow, "or to Omega's checkpoints");
       assert.equal((await w.provider.ledger(c.orderId)).length, pauseAt === "courier-read" ? 0 : 1);
+      t.diagnostic(`evidence: refund requests sent ${(await asked()) - before}, refunds executed ${(await w.provider.ledger(c.orderId)).length} (both counted by the provider)`);
     });
 });

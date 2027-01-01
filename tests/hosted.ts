@@ -42,7 +42,7 @@ for (const file of files) {
   let rest = "";
   child.stdout.on("data", (d) => {
     const parts = (rest + plain(String(d))).split("\n"); rest = parts.pop()!;
-    for (const line of parts) if (/^\s*(✔|✖|﹣|ℹ (pass|fail|skipped|cases|last))/.test(line) || /error\b.*: |^\s+[+-] |sent before|never:/i.test(line)) say(line);
+    for (const line of parts) if (/^\s*(✔|✖|﹣|ℹ (pass|fail|skipped|cases|last|evidence|requests|noticed))/.test(line) || /error\b.*: |^\s+[+-] |sent before|never:/i.test(line)) say(line);
   });
   child.stderr.on("data", (d) => { const text = plain(String(d)); if (!/TERMINATION NOTICE/.test(text)) say(text.trim().slice(0, 300)); });
   const code = await new Promise((r) => child.once("exit", (c, signal) => r(c ?? signal)));
