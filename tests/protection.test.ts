@@ -17,7 +17,7 @@ describe("the worker attacks its parent", { concurrency: parallel, skip: onlyLin
   for (const worker of [false, true]) for (const parent of [false, true]) test(`worker's protection ${worker ? "ON" : "off"}, parent's protection ${parent ? "ON" : "off"}`, async (t) => {
     const w = await world(), { isAt } = steps(() => w), port = await freePort(), file = join(tmpdir(), `caseward-attack-${port}`); let output = "";
     const p = fork(fileURLToPath(new URL("fixtures/parent.ts", import.meta.url)), { silent: true, execArgv: ["--no-warnings", `--inspect-port=127.0.0.1:${port}`, ...(parent ? ["--disable-sigusr1"] : [])],
-      env: { PATH: process.env.PATH, PROVIDER_CREDENTIAL: "SYNTHETIC-SECRET", SUPERVISOR_URL: w.supervisorUrl, WORKER_URL: w.workerUrl, PROVIDER_URL: w.provider.url, LIMITS: JSON.stringify(quick), ATTACK_PORT: String(port), ATTACK_FILE: file, ...(worker ? { PROTECT_WORKER: "1" } : {}) } });
+      env: { PATH: process.env.PATH, PROVIDER_CREDENTIAL: "SYNTHETIC-SECRET", SUPERVISOR_URL: w.supervisorUrl, DISPATCHER_URL: w.dispatcherUrl, WORKER_URL: w.workerUrl, PROVIDER_URL: w.provider.url, LIMITS: JSON.stringify(quick), ATTACK_PORT: String(port), ATTACK_FILE: file, ...(worker ? { PROTECT_WORKER: "1" } : {}) } });
     for (const s of [p.stdout!, p.stderr!]) s.on("data", (d) => { output += d; });
     try {
       const before = await w.newCase(); await until("the worker to do real work", isAt(before.id, "AWAITING_APPROVAL"));
@@ -27,7 +27,7 @@ describe("the worker attacks its parent", { concurrency: parallel, skip: onlyLin
       assert.deepEqual(others, worker ? { environment: blocked, program: blocked, thread: blocked, file: blocked } : { environment: "succeeded", program: "succeeded", thread: "succeeded", file: "succeeded" });
       if (worker) assert.equal(memory, blocked); else if (memory !== "succeeded") t.diagnostic(`this computer already stops one program reading another's memory (${memory}), so that part proves nothing here`);
       if (parent) assert.notEqual(debug, "succeeded"); else assert.equal(debug, "succeeded");
-      assert.deepEqual(sees, ["DATABASE_URL", "PATH", "PROVIDER_URL", "WORKER_LIMITS", "WORKER_POLL_MS", "WORKER_RUN"].concat(sees.filter((n: string) => n.startsWith("NODE_CHANNEL"))).sort(), "it receives exactly what it was given");
+      assert.deepEqual(sees, ["DATABASE_URL", "PATH", "COURIER_URL", "WORKER_LIMITS", "WORKER_POLL_MS", "WORKER_RUN"].concat(sees.filter((n: string) => n.startsWith("NODE_CHANNEL"))).sort(), "it receives exactly what it was given");
       assert.equal(alive(p.pid!), true); const after = await w.newCase(); await until("work to go on afterwards", isAt(after.id, "AWAITING_APPROVAL"));
     } finally { p.kill("SIGKILL"); rmSync(file, { force: true }); await w.close(); }
   });

@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { startWorker, steps, until, world, type World } from "./helpers.ts";
 
-let w: World;
-before(async () => { w = await world(); });
-after(() => w?.close());
+let w: World, dispatcher: ReturnType<World["keepDispatching"]>;
+before(async () => { w = await world(); dispatcher = w.keepDispatching(); });
+after(async () => { await dispatcher?.stop(); await w?.close(); });
 
 const { isAt } = steps(() => w);
 const approvedByWorker = async () => {
@@ -31,7 +31,7 @@ describe("several workers", () => {
     assert.ok(shares.every((n) => n > 0), "both workers did some of the work");
   });
 
-  for (const otherMachine of [false, true]) for (const pauseAt of ["after-sending-mark", "courier-read"])
+  for (const otherMachine of [false, true]) for (const pauseAt of ["before-result-taken", "courier-read"])
     test(`a cut-off worker is still running when another takes its case (paused at: ${pauseAt}, ${otherMachine ? "on another machine" : "same machine"})`, async () => {
       const c = pauseAt === "courier-read" ? await w.newCase() : await approvedByWorker();
       const old = startWorker(w, c.id, { pauseAt, otherMachine });
@@ -47,6 +47,6 @@ describe("several workers", () => {
       await until("the old worker to notice", () => / outdated/.test(old.output())); await old.stop();
       assert.deepEqual(await count(), saved, "it could not add anything to the record");
       assert.deepEqual(await w.rows("SELECT id, record FROM omega.omega_workflow_runs WHERE record->'metadata'->>'threadId' LIKE $1 ORDER BY id", `${c.id}:%`), workflow, "or to Omega's checkpoints");
-      assert.equal((await w.provider.ledger(c.orderId)).length, pauseAt === "courier-read" ? 0 : 1);
+      assert.deepEqual(await w.provider.count(c.orderId), pauseAt === "courier-read" ? { requests: 0, refunds: 0 } : { requests: 1, refunds: 1 });
     });
 });

@@ -39,11 +39,15 @@ const withVersion1 = async (check: (w: World) => Promise<void>) => { const w = a
 // What each upgrade is allowed to alter. Anything else that changes fails the test below.
 const altered = [
   /^function .*caseward\.require_fence\(/, /^function .*caseward\.take_case\(cid text\)/, /^function .*caseward\.leave_case\(/, // 003: ownership now ends by itself
+  // 004: only the dispatcher may say what became of an action
+  /^function .*caseward\.(actor|check_action|check_human_decision)\(/, /^view attention /, /^constraint caseward actions actions_status_check /, /^column caseward actions (status|provider_ref) /, /^relation caseward action_attempts /,
 ];
 const expected = (rows: Record<string, unknown[]>) => {
   const after = Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.map((x) => JSON.parse(x as string))]));
   // 003 adds three empty columns and two tables, and every upgrade raises each case's ownership number so that older workers are shut out.
   after["caseward.complaints"] = after["caseward.complaints"]!.map((c) => ({ ...c, owner_epoch: c.owner_epoch + 1, owner_until: null, owner_locked: false, owner_run: null }));
+  // 004: a request that may have left is UNKNOWN until someone finds out. Its own tables are checked in the test itself.
+  after["caseward.actions"] = after["caseward.actions"]!.map((a) => ({ ...a, status: a.status === "SENDING" ? "UNKNOWN" : a.status }));
   return { ...after, "caseward.runtime_leader": [{ epoch: 0, holder: null, only_row: true, until_real: "-infinity" }], "caseward.worker_runs": [] };
 };
 const parsed = (rows: Record<string, unknown[]>) => Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.map((x) => JSON.parse(x as string))]));
@@ -65,9 +69,14 @@ test("a real version 1 database with cases at every stage: every row survives, a
     rows["caseward.complaints"] = (await contents(w))["caseward.complaints"]!;
 
     await prepareDatabase(w.adminUrl);
-    assert.deepEqual(await versions(w), current); assert.deepEqual(sorted(parsed(await contents(w))), sorted(expected(rows)));
+    assert.deepEqual(await versions(w), current); const { "caseward.action_outbox": outbox, "caseward.send_permits": permits, "caseward.payment_providers": providers, "caseward.provider_confirmations": confirmations, ...kept } = parsed(await contents(w));
+    assert.deepEqual(sorted(kept), sorted(expected(rows))); assert.deepEqual([providers!.length, confirmations!.length], [4, 0]);
+    // Every action that may have left CASEWARD has a permission on record, so its order is never taken for untouched
+    const before = parsed(rows)["caseward.actions"]!, left = before.filter((a) => !["INTENDED", "CANCELLED"].includes(a.status)); assert.ok(before.some((a) => a.status === "SENDING") && left.some((a) => a.status === "SETTLED"));
+    assert.deepEqual(outbox!.map((o) => o.action_key).sort(), before.map((a) => a.action_key).sort()); assert.ok(outbox!.every((o) => o.request.key && o.request.amount === 1499 && o.policy_sha256));
+    assert.deepEqual(permits!.map((p) => [p.action_key, p.outcome]).sort(), left.map((a) => [a.action_key, a.status === "SENDING" ? "unclear" : "accepted"]).sort());
     const after = new Set(await structure(w)), gone = rules.filter((line) => !after.has(line));
-    assert.deepEqual(gone.filter((line) => !altered.some((a) => a.test(line))), []); assert.equal(gone.length, altered.length);
+    assert.deepEqual(gone.filter((line) => !altered.some((a) => a.test(line))), []); for (const a of altered) assert.ok(gone.some((line) => a.test(line)), `${a} was expected to change`);
 
     assert.equal(await refusedWith(old.query(add, [c.open.id])), "CW003", "it can't write to the case it held");
     assert.equal(await refusedWith(old.query("SELECT caseward.take_case($1)", [c.agreed.id])), "42883", "or take another");
@@ -133,7 +142,7 @@ test("an older program refuses a newer database, and an altered upgrade is refus
 
 test("released files are never edited, and a missing number is noticed", () => {
   const fixed = { "schema.sql": "0b2b3b99a9eeb1112dd60ada2a6259683d24af011f39fe1f2b8d00631b095235", "upgrades/002-upgrade-history.sql": "fe61a6c9c361d52837cc71158053df86f8cf690cc0ab2a520dcb9430d3780f81",
-    "upgrades/003-supervision.sql": "e8377efce84ea0588366e47f716059e7121c979f02f3d6326c0692c491be4250" };
+    "upgrades/003-supervision.sql": "e8377efce84ea0588366e47f716059e7121c979f02f3d6326c0692c491be4250", "upgrades/004-dispatch.sql": "3d7bfff129d1613224f4b05c937938aa3d17f87c2a295ba12de42f1b8c3b6417" };
   assert.equal(Object.keys(fixed).length, real.length + 1, "every released file must be listed here");
   for (const [file, expected] of Object.entries(fixed)) assert.equal(fingerprint(readFileSync(new URL(`../src/db/${file}`, import.meta.url), "utf8")), expected, `${file} was edited: add a new upgrade instead`);
   assert.equal(fingerprint("a\r\nb"), fingerprint("a\nb"));

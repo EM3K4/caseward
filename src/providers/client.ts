@@ -1,25 +1,18 @@
-// How CASEWARD talks to the courier and payment provider.
-export type ProviderRecord = { ref: string; key: string; status: "accepted" | "settled"; result?: Record<string, unknown> };
-export class ProviderRejected extends Error {}   // it answered, and said no: nothing happened
-export class ProviderUnreachable extends Error {} // no usable answer: it may or may not have happened
+// How CASEWARD asks the courier what happened to a parcel. Reading only. Payments are in src/dispatch/payments.ts, which workers never load.
+export class ProviderRejected extends Error {}    // it answered, and said no
+export class ProviderUnreachable extends Error {} // no usable answer
 
-/** The courier gets three times as long as the payment provider: 15 seconds, unless told otherwise. */
-export const providerClient = (base: string, timeoutMs = 5_000) => {
-  const call = async (method: string, path: string, body?: unknown, limitMs = timeoutMs): Promise<any> => {
+export const courierClient = (base: string, timeoutMs = 15_000) => ({
+  scans: async (orderId: string): Promise<Record<string, unknown> | null> => {
     let response: Response;
     try {
-      response = await fetch(base + path, { method, ...(body ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}), signal: AbortSignal.timeout(limitMs) });
-      if (response.ok) return await response.json();
+      response = await fetch(`${base}/scans?orderId=${encodeURIComponent(orderId)}`, { signal: AbortSignal.timeout(timeoutMs) });
+      if (response.ok) return ((await response.json()) as any).scans;
     } catch (error) {
-      throw new ProviderUnreachable(`no answer from the provider (${(error as Error).name})`);
+      throw new ProviderUnreachable(`no answer from the courier (${(error as Error).name})`);
     }
-    if (response.status >= 400 && response.status < 500 && ![408, 409, 425, 429].includes(response.status)) throw new ProviderRejected(`the provider refused (${response.status})`);
-    throw new ProviderUnreachable(`the provider failed (${response.status})`);
-  };
-  return {
-    scans: async (orderId: string): Promise<Record<string, unknown> | null> => (await call("GET", `/scans?orderId=${encodeURIComponent(orderId)}`, undefined, timeoutMs * 3)).scans,
-    find: async (key: string): Promise<{ honoursKeys: boolean; found: ProviderRecord | null }> => call("GET", `/actions?key=${encodeURIComponent(key)}`),
-    send: async (request: { key: string; kind: string; orderId: string; amount: number | null }): Promise<ProviderRecord> => (await call("POST", "/actions", request)).found,
-  };
-};
-export type Provider = ReturnType<typeof providerClient>;
+    if (response.status >= 400 && response.status < 500 && ![408, 409, 425, 429].includes(response.status)) throw new ProviderRejected(`the courier refused (${response.status})`);
+    throw new ProviderUnreachable(`the courier failed (${response.status})`);
+  },
+});
+export type Courier = ReturnType<typeof courierClient>;

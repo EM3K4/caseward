@@ -1,8 +1,7 @@
 // What follows from people: approvals, decisions, answers, and silence.
 import { codeOf, refusal } from "../db/connect.ts";
-import type { Provider } from "../providers/client.ts";
 import { describe, propose, startAction } from "./investigate.ts";
-import { backToInvestigation, currentAction, toPerson } from "./remedy.ts";
+import { backToInvestigation, toPerson } from "./remedy.ts";
 import { businessName, moveTo, passOf, reached, say, type Session } from "./session.ts";
 
 /** Reminders, then escalation, while a case waits on the business. The customer is told each time. Silence never approves anything. */
@@ -53,20 +52,9 @@ export async function handleApproval(session: Session): Promise<boolean> {
   }
 }
 
-export async function handleDecision(session: Session, provider: Provider): Promise<boolean> {
+export async function handleDecision(session: Session): Promise<boolean> {
   const d = (await session.db.query("SELECT * FROM human_decisions WHERE complaint_id = $1 AND handled_real IS NULL", [session.caseId])).rows[0];
   if (!d) return false;
-  // Someone says nothing was sent. Ask the provider one last time before believing it.
-  if (d.choice === "confirm_not_sent") {
-    const a = await currentAction(session.db, session.caseId);
-    if (a && (await provider.find(a.provider_key)).found) {
-      await session.change(async (db, c) => {
-        await db.query("UPDATE human_decisions SET handled_real = now() WHERE id = $1", [d.id]);
-        await say(db, c.id, "staff", `found:${d.id}`, "The provider does have a record of this action, so it will not be sent again.");
-      });
-      return true;
-    }
-  }
   return session.change(async (db, c) => {
     await db.query("UPDATE human_decisions SET handled_real = now() WHERE id = $1", [d.id]);
     if (c.status !== "HUMAN_REVIEW") return true;
@@ -83,7 +71,7 @@ export async function handleDecision(session: Session, provider: Provider): Prom
       await propose(db, c, d.choice === "propose_refund" ? "refund" : "replacement", `Suggested by a member of staff: ${d.reason}`, null, d.decided_by);
       return false;
     }
-    if (d.choice === "confirm_not_sent") await db.query("UPDATE actions SET status = 'FAILED' WHERE complaint_id = $1 AND status IN ('SENDING', 'UNKNOWN')", [c.id]);
+    if (d.choice === "confirm_not_sent") return true; // made before upgrade 4. A belief that nothing was sent no longer settles anything
     await moveTo(db, c.id, "INVESTIGATING");
     await say(db, c.id, "customer", `again:${await passOf(db, c.id)}`, "A person has reviewed your case and asked us to check again. Your case is with CASEWARD.");
     return true;

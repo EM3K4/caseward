@@ -28,6 +28,10 @@ export const acknowledge = (pool: pg.Pool, user: string, caseId: string) => as(p
 export const decideProposal = (pool: pg.Pool, user: string, proposalId: string, decision: "approved" | "declined", reason: string) => as(pool, user, (db) => db.query("INSERT INTO approvals (proposal_id, decision, reason, decided_by) VALUES ($1, $2, $3, $4)", [proposalId, decision, reason, user]));
 /** evidenceVersion is what the person had on screen, so a decision made on old information is refused. */
 export const decideCase = (pool: pg.Pool, user: string, caseId: string, evidenceVersion: string, choice: string, reason: string) => as(pool, user, (db) => db.query("INSERT INTO human_decisions (complaint_id, evidence_version, choice, reason, decided_by) VALUES ($1, $2, $3, $4, $5)", [caseId, evidenceVersion, choice, reason, user]));
+export type ProviderSaid = { finding: "carried_out" | "not_carried_out" | "settled_directly"; reference: string; toldBy: string; toldAt: Date; statement: string };
+/** What a manager learned from the provider about an unclear action. It settles the record. It never makes CASEWARD send anything. */
+export const confirmWithProvider = (pool: pg.Pool, user: string, actionKey: string, said: ProviderSaid) => as(pool, user, (db) => db.query("INSERT INTO provider_confirmations (action_key, finding, provider_reference, told_by, told_real, statement, given_by) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+  [actionKey, said.finding, said.reference, said.toldBy, said.toldAt, said.statement, user]));
 export const publishPolicy = (pool: pg.Pool, user: string, businessId: string, contents: unknown) => { const policy = checkPolicy(contents); return as(pool, user, (db) => db.query("INSERT INTO policies (business_id, contents, published_by) VALUES ($1, $2, $3)", [businessId, policy, user])); };
 export const advanceClock = (pool: pg.Pool, user: string, hours: number) => as(pool, user, (db) => db.query("UPDATE demo_clock SET ahead_by = ahead_by + make_interval(secs => $1)", [hours * 3600]));
 

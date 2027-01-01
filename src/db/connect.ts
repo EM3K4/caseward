@@ -35,7 +35,7 @@ export const openClient = async (url: string, name: string) => {
   return client;
 };
 
-export type Role = "caseward_web" | "caseward_worker" | "caseward_supervisor";
+export type Role = "caseward_web" | "caseward_worker" | "caseward_supervisor" | "caseward_dispatcher" | "caseward_simulator";
 
 // Each limited login's password is derived from the owner's, so it never has to be stored anywhere.
 export const loginFor = (adminUrl: string, role: Role) => {

@@ -1,9 +1,11 @@
 // The parent's side of supervision. It leads, starts one worker, watches it, and replaces it only after that exact process has ended.
 // It never loads Omega and never works on a case: what to do next is always read from the shared record by the worker.
+// While it leads, it also runs the dispatcher, the only part that can send a refund.
 import { fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { codeOf, openPool, refusal } from "../db/connect.ts";
+import { createDispatcher, dispatchPool, type DispatchSetup } from "../dispatch/dispatcher.ts";
 import { programVersion } from "../db/upgrades.ts";
 import { living, thisHost, tokenArgument } from "./leftovers.ts";
 import { pick, spread, withLimits, type Limits } from "./limits.ts";
@@ -16,12 +18,12 @@ export const workerFlags = ["--no-warnings", "--optimize-for-size", "--permissio
 
 export type State = "STANDBY" | "RECOVERING" | "STARTING" | "ACTIVE" | "STALLED" | "UNRESPONSIVE" | "WAITING_TO_RESTART" | "WRONG_VERSION" | "STOPPED";
 /** workerEnv is everything the worker receives. Nothing is passed on from this process by itself. */
-export type Setup = { supervisorUrl: string; workerEnv: Record<string, string>; limits?: Partial<Limits>; flags?: string[]; log?: (line: string) => void; output?: (text: string) => void; findLeftovers?: typeof living };
+export type Setup = { supervisorUrl: string; dispatch: DispatchSetup; workerEnv: Record<string, string>; limits?: Partial<Limits>; flags?: string[]; log?: (line: string) => void; output?: (text: string) => void; findLeftovers?: typeof living };
 
 const now = () => performance.now();
 
-export function supervise({ supervisorUrl, workerEnv, limits: changes, flags = workerFlags, output, findLeftovers = living, log = (line) => console.log(`supervisor: ${line}`) }: Setup) {
-  const limits = withLimits(changes), pool = openPool(supervisorUrl, "caseward-supervisor", 2, limits.database);
+export function supervise({ supervisorUrl, dispatch, workerEnv, limits: changes, flags = workerFlags, output, findLeftovers = living, log = (line) => console.log(`supervisor: ${line}`) }: Setup) {
+  const limits = withLimits(changes), pool = openPool(supervisorUrl, "caseward-supervisor", 2, limits.database), dispatching = dispatchPool(dispatch.dispatcherUrl, limits);
   const ask = async (sql: string, ...values: unknown[]) => (await pool.query(`SELECT * FROM caseward.${sql} AS answer`, values)).rows[0];
   const reason = (error: unknown) => codeOf(error) ?? (error as { code?: string }).code ?? (error as Error).name; // never the message: it could hold a login
 
@@ -29,6 +31,8 @@ export function supervise({ supervisorUrl, workerEnv, limits: changes, flags = w
   let lead: { epoch: string; renewed: number; lost: boolean } | undefined;
   type Child = { process: ChildProcess; exited: Promise<string>; gone: boolean; watch: Watch };
   let child: Child | undefined;
+  let dispatcher: { tools: ReturnType<typeof createDispatcher>; ended: Promise<void> } | undefined;
+  const endDispatcher = async () => { dispatcher?.tools.stop(); await dispatcher?.ended; dispatcher = undefined; };
   const wakers = new Set<() => void>();
   const wake = () => { for (const w of wakers) w(); };
   /** Waits, but not past a request to stop or the loss of the lead. */
@@ -107,6 +111,11 @@ export function supervise({ supervisorUrl, workerEnv, limits: changes, flags = w
     if (!leading()) return;
     const found = await ask("recover($1)", epoch);
     log(`leading (${epoch}). Found ${found.workers_shut_out} earlier worker(s), ${found.cases_freed} case(s) they held, ${found.cases_unfinished} unfinished case(s), ${found.actions_unsettled} unsettled action(s)`);
+    // First settle what an earlier dispatcher may have left open. Only then may anything else be sent, or any case go on.
+    const tools = createDispatcher({ pool: dispatching, epoch, provider: dispatch.provider, payments: dispatch.payments, limits, leading, log: (line) => log(`dispatcher: ${line}`) });
+    for (let done = false; !done && leading();) try { await tools.begin(); done = true; } catch (error) { if (codeOf(error) === refusal.outdatedWorker || codeOf(error) === refusal.notAllowed) throw error; await pause(limits.check); }
+    if (!leading()) return;
+    dispatcher = { tools, ended: tools.run() };
     for (let bad = 0; leading();) {
       const token = randomUUID();
       const run = (await ask("begin_run($1, $2, $3)", epoch, thisHost(), token)).answer as string;
@@ -140,13 +149,13 @@ export function supervise({ supervisorUrl, workerEnv, limits: changes, flags = w
         if (!wrong) log(`could not go on (${reason(error)})`);
         state = wrong ? "WRONG_VERSION" : "STANDBY";
       }
-      await endChild(); // whatever went wrong, never leave a worker running without a leader
+      await Promise.all([endChild(), endDispatcher()]); // whatever went wrong, never leave either running without a leader
       const held = lead; lead = undefined; wake(); await renewing;
       if (held && !held.lost) await ask("leave_lead($1)", held.epoch).catch(() => {});
       if (state !== "WRONG_VERSION") state = "STANDBY";
       if (!stopping) await pause(limits.standby);
     }
-    await pool.end().catch(() => {});
+    await Promise.all([pool.end().catch(() => {}), dispatching.end().catch(() => {})]);
     state = "STOPPED";
   })();
 
@@ -157,7 +166,7 @@ export function supervise({ supervisorUrl, workerEnv, limits: changes, flags = w
     /** For people and the health page. Holds nothing about any complaint. */
     status: () => {
       const w = child && !child.gone ? child.watch : undefined, ago = (t?: number) => (t === undefined ? null : Math.round((now() - t) / 1000));
-      return { state, restarts, worker: w ? { stage: w.stage, heartbeatSecondsAgo: ago(w.heartbeat), progressSecondsAgo: ago(w.progress) } : null };
+      return { state, restarts, worker: w ? { stage: w.stage, heartbeatSecondsAgo: ago(w.heartbeat), progressSecondsAgo: ago(w.progress) } : null, dispatcher: dispatcher ? { lookedSecondsAgo: dispatcher.tools.lookedSecondsAgo() } : null };
     },
     workerPid: () => (child && !child.gone ? child.process.pid : undefined),
     epoch: () => lead?.epoch,

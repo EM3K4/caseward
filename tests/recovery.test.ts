@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { openClient, openPool } from "../src/db/connect.ts";
 import { programVersion } from "../src/db/upgrades.ts";
-import { cannotRunHosted, parallel, quick, refusedWith, startProvider, startWorker, steps, until, world, wrongAddress, type World } from "./helpers.ts";
+import { cannotRunHosted, parallel, quick, refusedWith, startProvider, startWorker, steps, until, world, type World } from "./helpers.ts";
 
 let w: World;
 before(async () => { w = await world(); });
@@ -14,8 +14,10 @@ after(() => w?.close());
 
 const { approved, isAt, finish, exactlyOne } = steps(() => w);
 
+// The dispatcher's own crashes are in dispatch.test.ts
 describe("one refund, wherever the worker is killed", { concurrency: parallel }, () => {
-  for (const point of ["approval-accepted", "before-action", "after-sending-mark", "after-provider-reply", "after-result-recorded"])
+  let dispatcher: ReturnType<World["keepDispatching"]>; before(() => { dispatcher = w.keepDispatching(); }); after(() => dispatcher.stop());
+  for (const point of ["approval-accepted", "before-result-taken", "after-result-recorded"])
     test(`killed at: ${point}`, async () => {
       const c = await approved(), first = startWorker(w, c.id, { killAt: point });
       assert.equal(await first.exited, "SIGKILL"); assert.equal(first.points().at(-1), point);
@@ -36,20 +38,6 @@ describe("one refund, wherever the worker is killed", { concurrency: parallel },
     assert.equal(await first.exited, "SIGKILL");
     const second = startWorker(w, c.id); await until("a verified outcome", isAt(c.id, "AWAITING_CUSTOMER")); await second.stop();
     await exactlyOne(c);
-  });
-  test("killed after the refund happened but before CASEWARD knew, then killed again while checking", async () => {
-    const provider = await startProvider(); await provider.mode({ replyAfterMs: 3_000 });
-    try {
-      const c = await approved(), at = { workerUrl: w.workerUrl, provider }, first = startWorker(at, c.id);
-      provider.child.on("message", (m: any) => { if (m.committed) first.child.kill("SIGKILL"); });
-      assert.equal(await first.exited, "SIGKILL");
-      assert.equal((await w.action(c.id)).status, "SENDING"); assert.equal((await provider.ledger(c.orderId)).length, 1);
-      const second = startWorker(at, c.id, { killAt: "after-lookup" });
-      assert.equal(await second.exited, "SIGKILL");
-      const third = startWorker(at, c.id); await until("a confirmed action", isAt(c.id, "FOLLOWING_UP")); await third.stop();
-      assert.equal((await provider.control("ledger")).requests, 1, "it was found, not sent again");
-      assert.equal((await provider.ledger(c.orderId)).length, 1);
-    } finally { provider.stop(); }
   });
 });
 
@@ -81,55 +69,35 @@ describe("faults outside the worker", () => {
     await db.end();
   });
   test("the refund happens but the reply is lost", async () => {
-    const provider = await startProvider(); await provider.mode({ loseReply: true });
-    const c = await approved();
-    assert.equal(await w.run(c.id, { provider: provider.client }), "will retry");
-    assert.equal((await w.action(c.id)).status, "UNKNOWN");
-    await w.run(c.id, { provider: provider.client });
-    assert.equal(await w.status(c.id), "FOLLOWING_UP");
-    assert.equal((await provider.control("ledger")).requests, 1); provider.stop();
+    const c = await approved(); await w.provider.mode({ loseReply: true }); await w.work(c.id); await w.dispatch({ onlyCase: c.id }); await w.provider.mode({ loseReply: false });
+    assert.equal((await w.action(c.id)).status, "UNKNOWN"); await w.run(c.id);
+    assert.equal(await w.status(c.id), "FOLLOWING_UP"); assert.deepEqual(await w.provider.count(c.orderId), { requests: 1, refunds: 1 }, "it was found, not sent again");
   });
   test("provider down: UNKNOWN survives a restart, goes to a person, then is found and carried on when it returns", async () => {
-    const provider = await startProvider(); await provider.mode({ loseReply: true });
-    const c = await approved(); await w.run(c.id, { provider: provider.client }); await provider.mode({ loseReply: false, down: true });
-    for (let i = 0; i < 4; i++) await w.run(c.id, { provider: provider.client });
-    assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.equal((await w.action(c.id)).status, "UNKNOWN");
+    const c = await approved(); await w.provider.mode({ loseReply: true }); await w.work(c.id); await w.dispatch({ onlyCase: c.id }); await w.provider.mode({ loseReply: false, down: true });
+    await w.run(c.id); assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.equal((await w.action(c.id)).status, "UNKNOWN");
     assert.equal(await refusedWith(w.decideCase(w.web, "m1", c.id, await w.evidenceVersion(c.id), "propose_refund", "just refund")), "CW004", "no second refund while the first is unknown");
-    await provider.mode({ down: false }); await w.run(c.id, { provider: provider.client });
-    assert.equal(await w.status(c.id), "FOLLOWING_UP"); assert.equal((await provider.ledger(c.orderId)).length, 1); provider.stop();
-  });
-  test("a provider that ignores repeat protection: never re-sent on a guess, a manager decides", async () => {
-    const provider = await startProvider(); await provider.mode({ honoursKeys: false });
-    const at = { workerUrl: w.workerUrl, provider }, c = await approved(), first = startWorker(at, c.id, { killAt: "after-sending-mark" });
-    await provider.control("scans", { orderId: c.orderId, scans: wrongAddress });
-    assert.equal(await first.exited, "SIGKILL");
-    await w.run(c.id, { provider: provider.client });
-    assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.equal((await provider.control("ledger")).requests, 0);
-    const v = await w.evidenceVersion(c.id);
-    assert.equal(await refusedWith(w.decideCase(w.web, "s1", c.id, v, "confirm_not_sent", "checked")), "CW002");
-    await w.decideCase(w.web, "m1", c.id, v, "confirm_not_sent", "Checked with the provider by phone"); await w.run(c.id, { provider: provider.client });
-    assert.equal(await w.status(c.id), "AWAITING_APPROVAL"); await w.approve(c.id); await w.run(c.id, { provider: provider.client });
-    assert.equal((await provider.ledger(c.orderId)).length, 1); provider.stop();
+    await w.provider.mode({ down: false }); await w.run(c.id);
+    assert.equal(await w.status(c.id), "FOLLOWING_UP"); assert.deepEqual(await w.provider.count(c.orderId), { requests: 1, refunds: 1 });
   });
   test("new evidence while the outcome is unknown: not sent again, a person decides", async () => {
-    const c = await approved(), first = startWorker(w, c.id, { killAt: "after-sending-mark" }); await first.exited;
-    await w.customerReply(w.web, "cu1", c.id, "It turned up"); await w.run(c.id);
-    assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.equal((await w.provider.ledger(c.orderId)).length, 0);
+    const c = await approved(); await w.work(c.id); await w.dispatch({ onlyCase: c.id, payments: { ...w.provider.payments, send: async () => ({ how: "unclear", why: "the line went dead" }) } });
+    assert.equal((await w.action(c.id)).status, "UNKNOWN"); await w.customerReply(w.web, "cu1", c.id, "It turned up"); await w.run(c.id);
+    assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.deepEqual(await w.provider.count(c.orderId), { requests: 0, refunds: 0 });
   });
   test("the provider refuses the refund: recorded as failed, never reported as done", async () => {
-    const provider = await startProvider(); await provider.mode({ reject: true });
-    const c = await approved(); await w.run(c.id, { provider: provider.client });
-    assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.equal((await w.action(c.id)).status, "FAILED"); provider.stop();
+    const c = await approved(); await w.provider.mode({ reject: true }); await w.run(c.id); await w.provider.mode({ reject: false });
+    assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.equal((await w.action(c.id)).status, "FAILED"); assert.ok(!(await w.toCustomer(c.id)).some((m) => /accepted it|as complete/.test(m)));
   });
   test("database cut off for two seconds in the middle of a refund", { skip: cannotRunHosted }, async () => {
-    const c = await approved(), worker = startWorker(w, c.id, { pauseAt: "after-provider-reply" }), name = new URL(w.adminUrl).pathname.slice(1);
-    await until("the refund to be sent", () => worker.points().at(-1) === "after-provider-reply");
+    const c = await approved(), worker = startWorker(w, c.id, { pauseAt: "before-result-taken" }), dispatcher = w.keepDispatching(), name = new URL(w.adminUrl).pathname.slice(1);
+    await until("the refund to be sent", () => worker.points().at(-1) === "before-result-taken");
     const root = await openClient(process.env.TEST_DATABASE_URL!, "test");
     await root.query(`ALTER DATABASE ${name} ALLOW_CONNECTIONS false`); await root.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1", [name]);
     worker.child.send("carry on"); await new Promise((r) => setTimeout(r, 2_000));
     assert.match(worker.output(), /trying again/);
     await root.query(`ALTER DATABASE ${name} ALLOW_CONNECTIONS true`); await root.end();
-    await until("a confirmed action", isAt(c.id, "FOLLOWING_UP")); await worker.stop();
+    await until("a confirmed action", isAt(c.id, "FOLLOWING_UP")); await worker.stop(); await dispatcher.stop();
     assert.equal((await w.provider.ledger(c.orderId)).length, 1);
   });
   test("a connection cut between two queries doesn't stop the process", async () => {
@@ -139,20 +107,28 @@ describe("faults outside the worker", () => {
     assert.equal((await pool.query("SELECT 1 AS one")).rows[0].one, 1, "a new connection takes its place"); await pool.end();
   });
   test("every worker connection cut again and again for two seconds, in the middle of a refund", async () => {
-    const c = await approved(), worker = startWorker(w, c.id, { pauseAt: "after-provider-reply" });
-    await until("the refund to be sent", () => worker.points().at(-1) === "after-provider-reply");
+    const c = await approved(), worker = startWorker(w, c.id, { pauseAt: "before-result-taken" }), dispatcher = w.keepDispatching();
+    await until("the refund to be sent", () => worker.points().at(-1) === "before-result-taken");
     const db = await openClient(w.workerUrl, "test"); let cut = 0;
     const cutAll = async () => { cut += (await db.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = current_user AND datname = current_database() AND pid <> pg_backend_pid()")).rowCount!; };
     await cutAll(); assert.ok(cut > 0, "the worker lost its connections");
     worker.child.send("carry on");
     for (const start = Date.now(); Date.now() - start < 2_000; await new Promise((r) => setTimeout(r, 100))) await cutAll();
     await db.end();
-    await until("a confirmed action", isAt(c.id, "FOLLOWING_UP")); await worker.stop();
+    await until("a confirmed action", isAt(c.id, "FOLLOWING_UP")); await worker.stop(); await dispatcher.stop();
     assert.equal((await w.provider.ledger(c.orderId)).length, 1);
   });
-  test("the simulated provider keeps its ledger when restarted", async () => {
+  const order = { key: "k:x", kind: "refund", orderId: "x", amount: 1, currency: "INR" };
+  test("the simulated provider keeps its books when restarted", async () => {
     const file = join(tmpdir(), `ledger-${process.pid}.jsonl`), a = await startProvider(file);
-    await a.client.send({ key: "k", kind: "refund", orderId: "x", amount: 1 }); a.stop();
-    const b = await startProvider(file); assert.ok((await b.client.find("k")).found); b.stop(); rmSync(file);
+    await a.payments.send(order, () => true); a.stop();
+    const b = await startProvider(file); assert.equal((await b.payments.find(order)).how, "found"); await b.payments.send(order, () => true); assert.deepEqual(await b.count("x"), { requests: 2, refunds: 1 }); b.stop(); rmSync(file);
+  });
+  test("and where there is no lasting disk, in a table CASEWARD can't touch, even with two copies running", { skip: cannotRunHosted }, async () => {
+    const { prepareSimulator } = await import("../src/db/setup.ts"), url = await prepareSimulator(w.adminUrl); await prepareSimulator(w.adminUrl);
+    const a = await startProvider(undefined, "simulated", url), b = await startProvider(undefined, "simulated", url);
+    const sent = await Promise.all([a, b, a, b].map((p) => p.payments.send(order, () => true))); assert.equal(new Set(sent.map((s) => s.how === "accepted" && s.ref)).size, 1); assert.deepEqual(await b.count("x"), { requests: 4, refunds: 1 }); a.stop(); b.stop();
+    const again = await startProvider(undefined, "simulated", url); assert.equal((await again.payments.find(order)).how, "found"); again.stop();
+    for (const login of [w.workerUrl, w.supervisorUrl, w.dispatcherUrl, url]) { const db = await openClient(login, "test"); assert.equal(await refusedWith(db.query(login === url ? "SELECT 1 FROM caseward.orders" : "SELECT 1 FROM sim_provider.ledger")), "42501"); await db.end(); }
   });
 });

@@ -69,6 +69,15 @@ describe("records that can't be edited or deleted", () => {
   refuses("editing an approval", "CW004", "owner", "UPDATE approvals SET decision = 'approved'");
 });
 
+describe("what the provider said", () => {
+  const report = (source: string, kind = "simulated") => `INSERT INTO evidence (complaint_id, source, source_kind, payload) VALUES ($1, '${source}', '${kind}', '{"status": "settled"}')`;
+  for (const source of ["action_provider", "courier_trace", "provider_confirmation"]) for (const who of ["worker", "owner"] as const) refuses(`a ${source} report that didn't come from the provider, from the ${who}`, "CW002", who, report(source, source === "provider_confirmation" ? "business" : "simulated"), () => [id("sent")], who === "worker" ? () => id("sent") : undefined);
+  refuses("a worker speaking for a customer", "CW002", "worker", report("customer_reply", "customer"), () => [id("sent")], () => id("sent"));
+  for (const table of ["send_permits", "provider_confirmations"]) refuses(`the worker adding to ${table}`, NO_PERMISSION, "worker", `INSERT INTO ${table} (action_key) VALUES ('x')`, () => [], () => id("sent"));
+  refuses("rewriting what was handed to the dispatcher", "CW004", "owner", "UPDATE action_outbox SET request = '{}'");
+  refuses("changing what a provider guarantees", "CW004", "owner", "UPDATE payment_providers SET protected_for = '99 days'");
+});
+
 describe("actions", () => {
   const latest = "(SELECT max(id) FROM proposals WHERE complaint_id = $1)";
   refuses("an action with no approval", "CW002", "owner", `INSERT INTO actions (complaint_id, proposal_id) VALUES ($1, ${latest})`, () => [id("other")]);
@@ -140,11 +149,11 @@ test("every status change is in the audit trail, in order, with who the case wai
   assert.deepEqual(steps, ["INVESTIGATING/caseward", "AWAITING_APPROVAL/business", "ACTION_IN_PROGRESS/caseward", "FOLLOWING_UP/provider", "AWAITING_CUSTOMER/customer"]);
 });
 test("no password or key appears in the record or in Omega's checkpoints", async () => {
-  const secrets = [w.workerUrl, w.adminUrl].map((u) => decodeURIComponent(new URL(u).password)).filter((p) => p.length > 8);
+  const secrets = [w.provider.token, ...[w.workerUrl, w.dispatcherUrl, w.supervisorUrl, w.adminUrl].map((u) => decodeURIComponent(new URL(u).password))].filter((p) => p.length > 8);
   const all = JSON.stringify([await w.rows("SELECT * FROM complaint_events"), await w.rows("SELECT * FROM omega.omega_workflow_runs"), await w.rows("SELECT * FROM omega.omega_workflow_runs_checkpoints")]);
   assert.ok(secrets.length > 0); for (const s of secrets) assert.ok(!all.includes(s));
 });
 test("setting up again changes nothing: same logins, same record", { skip: cannotRunHosted }, async () => {
-  const state = async () => [await w.rows("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ('caseward_web', 'caseward_worker') ORDER BY 1"), await w.rows("SELECT count(*) FROM complaints")];
+  const state = async () => [await w.rows("SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ('caseward_web', 'caseward_worker', 'caseward_supervisor', 'caseward_dispatcher') ORDER BY 1"), await w.rows("SELECT count(*) FROM complaints")];
   const before = await state(); await prepareDatabase(w.adminUrl); assert.deepEqual(await state(), before);
 });

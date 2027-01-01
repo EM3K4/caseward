@@ -20,7 +20,7 @@ const settled = async (w: World, x: ReturnType<typeof steps>, c: { id: string; o
 const slowly = (ms: number) => ["--import", `data:text/javascript,await new Promise((r) => setTimeout(r, ${ms}))`];
 
 describe("a worker that fails", { concurrency: parallel }, () => {
-  for (const at of ["courier-read", "after-sending-mark", "after-provider-reply"]) test(`it dies at ${at}: replaced with nobody's help, and the case is finished with one refund`, async (t: TestContext) => using({ env: { WORKER_TEST_KILL_AT: at } }, async (w, s, x) => {
+  for (const at of ["courier-read", "before-result-taken", "after-result-recorded"]) test(`it dies at ${at}: replaced with nobody's help, and the case is finished with one refund`, async (t: TestContext) => using({ env: { WORKER_TEST_KILL_AT: at } }, async (w, s, x) => {
     const c = await w.newCase();
     if (at !== "courier-read") { await until("a proposal", x.isAt(c.id, "AWAITING_APPROVAL")); await w.approve(c.id); }
     await until("the worker to die", () => s.log.some((l) => /ended by SIGKILL/.test(l))); const died = Date.now(); delete s.env.WORKER_TEST_KILL_AT;
@@ -30,9 +30,9 @@ describe("a worker that fails", { concurrency: parallel }, () => {
     assert.equal((await w.rows("SELECT 1 FROM complaint_events WHERE complaint_id = $1 AND what = 'worker_lost'", c.id)).length, 1, "the record says a worker was lost");
   }));
 
-  test("it keeps its heartbeat but hangs in the middle of an action: noticed, ended by force, replaced", async () => using({ env: { WORKER_TEST_PAUSE_AT: "after-sending-mark" } }, async (w, s, x) => {
+  test("it keeps its heartbeat but hangs in the middle of an action: noticed, ended by force, replaced", async () => using({ env: { WORKER_TEST_PAUSE_AT: "before-result-taken" } }, async (w, s, x) => {
     const c = await w.newCase(); await until("a proposal", x.isAt(c.id, "AWAITING_APPROVAL")); await w.approve(c.id);
-    await until("the worker to hang", () => s.points().at(-1) === "after-sending-mark"); const hung = s.workerPid()!, since = Date.now(); delete s.env.WORKER_TEST_PAUSE_AT;
+    await until("the worker to hang", () => s.points().at(-1) === "before-result-taken"); const hung = s.workerPid()!, since = Date.now(); delete s.env.WORKER_TEST_PAUSE_AT;
     let last: any; await until("the stall to be noticed", async () => { last = (await runs(w))[0]; return s.log.some((l) => /STALLED/.test(l)); });
     assert.ok(Date.now() - since >= quick.work! * 0.8, "not before its time was up"); assert.ok(last.heartbeat_real - last.progress_real > quick.work! * 0.6, "it was still sending heartbeats long after its last progress");
     await until("a new worker", () => s.workerPid() !== undefined && s.workerPid() !== hung); assert.equal(alive(hung), false);

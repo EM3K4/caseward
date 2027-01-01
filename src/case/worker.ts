@@ -3,19 +3,20 @@
 import { writeSync } from "node:fs";
 import { codeOf, openPool, refusal } from "../db/connect.ts";
 import { programVersion } from "../db/upgrades.ts";
-import { providerClient } from "../providers/client.ts";
+import { courierClient } from "../providers/client.ts";
 import { withLimits } from "../run/limits.ts";
 import { handleCase, type Options } from "./driver.ts";
 import { onReached } from "./session.ts";
 import { during, onStage, progressAge, stageName } from "./stage.ts";
 
-const { DATABASE_URL, PROVIDER_URL, WORKER_RUN, WORKER_LIMITS, WORKER_POLL_MS = "1000", WORKER_ONLY_CASE, WORKER_TEST_KILL_AT, WORKER_TEST_PAUSE_AT, WORKER_TEST_LOG } = process.env;
-if (!DATABASE_URL || !PROVIDER_URL) { console.error("DATABASE_URL and PROVIDER_URL are needed"); process.exit(1); }
+const { DATABASE_URL, COURIER_URL, WORKER_RUN, WORKER_LIMITS, WORKER_POLL_MS = "1000", WORKER_ONLY_CASE, WORKER_TEST_KILL_AT, WORKER_TEST_PAUSE_AT, WORKER_TEST_LOG } = process.env;
+if (!DATABASE_URL || !COURIER_URL) { console.error("DATABASE_URL and COURIER_URL are needed"); process.exit(1); }
 
+let pausing = WORKER_TEST_PAUSE_AT; // once
 if (WORKER_TEST_LOG) onReached(async (point) => {
   writeSync(1, `@${point}\n`);
   if (point === WORKER_TEST_KILL_AT) process.kill(process.pid, "SIGKILL");
-  if (point === WORKER_TEST_PAUSE_AT) await new Promise((r) => process.once("message", r));
+  if (point === pausing) { pausing = undefined; await new Promise((r) => process.once("message", r)); }
 });
 
 // Leaving at once is always safe, and safer than going on: the record says what was under way.
@@ -28,7 +29,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => 
 const pause = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; });
 
 const options: Options = {
-  provider: providerClient(PROVIDER_URL), pollMs: poll, workMs: limits.work, retryMs: limits.retry, stopping: () => stopping,
+  courier: courierClient(COURIER_URL), pollMs: poll, workMs: limits.work, retryMs: limits.retry, stopping: () => stopping,
   owner: { run: WORKER_RUN, leaseMs: limits.lease, onLost: () => { if (WORKER_RUN) leave(LOST, "it no longer owns its case"); } },
 };
 

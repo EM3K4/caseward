@@ -1,6 +1,6 @@
 // Investigation: gather evidence, then apply the case's own copy of the policy.
 import { tool } from "@future-agi/omega-core";
-import type { Provider } from "../providers/client.ts";
+import type { Courier } from "../providers/client.ts";
 import { ProviderRejected, ProviderUnreachable } from "../providers/client.ts";
 import { checkPolicy, chooseRule, establishFacts, needsNoApproval, type Policy, type Remedy } from "./policy.ts";
 import { addEvidence, businessName, money, moveTo, passOf, reached, say, type Case, type Session } from "./session.ts";
@@ -10,7 +10,7 @@ export const describe = (kind: string, amount: string | number | null, currency:
   kind === "refund" ? `a refund of ${money(amount!, currency)}` : kind === "replacement" ? "a replacement" : "a courier trace";
 
 /** Tools the investigator may use. All read-only; none takes a case number, so it can't look at another customer's case. */
-export const investigationTools = (session: Session, provider: Provider) => [
+export const investigationTools = (session: Session, courier: Courier) => [
   tool({
     name: "read_order", description: "Read the order this complaint is about", inputSchema: {}, annotations: { readOnly: true },
     execute: async () => {
@@ -27,7 +27,7 @@ export const investigationTools = (session: Session, provider: Provider) => [
     execute: async () => {
       const { order_id } = (await session.db.query("SELECT order_id FROM complaints WHERE id = $1", [session.caseId])).rows[0];
       let scans: Record<string, unknown> | null = null, unavailable = false;
-      try { scans = await provider.scans(order_id); } catch (error) {
+      try { scans = await courier.scans(order_id); } catch (error) {
         if (!(error instanceof ProviderUnreachable || error instanceof ProviderRejected)) throw error;
         unavailable = true;
       }
@@ -58,6 +58,7 @@ export async function propose(db: Db, c: Case, kind: Remedy, reasoning: string, 
 
 export async function startAction(db: Db, c: Case, proposal: string) {
   await moveTo(db, c.id, "ACTION_IN_PROGRESS"); // the database checks permission here, again when the action is created, and again just before it is sent
+  // The database adds the dispatcher's copy in the same transaction. Nothing more is needed, and nothing more is possible, from here.
   await db.query("INSERT INTO actions (complaint_id, proposal_id) VALUES ($1, $2)", [c.id, proposal]);
 }
 
@@ -80,7 +81,7 @@ export const decide = (session: Session) => session.change(async (db, c) => {
     return { outcome: "human_review", rule: rule?.id ?? null };
   };
 
-  const earlier = (await db.query("SELECT kind, status, round FROM actions WHERE order_id = $1", [c.order_id])).rows;
+  const earlier = (await db.query("SELECT kind, status, round FROM actions WHERE order_id = $1", [c.order_id])).rows, closed = (await db.query("SELECT order_closed($1) AS why", [c.order_id])).rows[0].why;
   if (!rule) return toPerson(`Policy version ${saved.version} has no rule that fits.`);
   if (rule.then === "human_review") return toPerson(`Policy rule "${rule.id}" asks for a person.`);
   if (rule.then === "ask_customer") {
@@ -89,7 +90,7 @@ export const decide = (session: Session) => session.change(async (db, c) => {
     await say(db, c.id, "customer", `question:${await passOf(db, c.id)}`, `${rule.question} Your case is waiting on your answer.`);
     return { outcome: "ask_customer", rule: rule.id };
   }
-  if (rule.then !== "courier_trace" && earlier.some((a) => a.kind !== "courier_trace" && a.status === "SETTLED")) return toPerson("This order already had a refund or replacement.");
+  if (rule.then !== "courier_trace" && closed) return toPerson(closed === "settled" ? "This order already had a refund or replacement." : "CASEWARD already used its one chance to send something for this order, so it won't send anything more. If money is still owed, settle it with the payment provider directly and record it here.");
   if (rule.then === "courier_trace" && earlier.some((a) => a.kind === "courier_trace" && a.status === "SETTLED" && a.round === c.round)) return toPerson("The courier has already been asked to trace this parcel.");
   await reached("before-proposal-saved");
   return { outcome: await propose(db, c, rule.then, `${summary} Policy version ${saved.version}, rule "${rule.id}".`, rule.id, null), rule: rule.id };

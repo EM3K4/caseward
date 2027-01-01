@@ -3,16 +3,16 @@ import { agentStep, createOmega, createWorkflowCheckpointer, defineWorkflow, inp
 import { functionModel } from "@future-agi/omega-core/testing";
 import type pg from "pg";
 import { codeOf, refusal, type Db } from "../db/connect.ts";
-import type { Provider } from "../providers/client.ts";
+import type { Courier } from "../providers/client.ts";
 import { decide, investigationTools } from "./investigate.ts";
 import { chaseBusiness, handleAnswer, handleApproval, handleCustomer, handleDecision } from "./people.ts";
-import { carryOut, checkOutcome, currentAction, toPerson, unsettled } from "./remedy.ts";
+import { checkOutcome, currentAction, inHand, takeResult, toPerson } from "./remedy.ts";
 import { limits, pick, spread } from "../run/limits.ts";
 import { moveTo, note, passOf, say, takeCase, type Case, type Owner, type Session } from "./session.ts";
 import { during } from "./stage.ts";
 
 /** leaseMs is Omega's claim on a waiting workflow. How long this worker owns the case is under owner. */
-export type Options = { provider: Provider; pollMs?: number; lookAgainMs?: number; leaseMs?: number; maxFailures?: number; owner?: Owner; workMs?: number; retryMs?: number[]; stopping?: () => boolean };
+export type Options = { courier: Courier; pollMs?: number; leaseMs?: number; maxFailures?: number; owner?: Owner; workMs?: number; retryMs?: number[]; stopping?: () => boolean };
 
 // Milestone 1 stand-in for the AI: always reads both sources, in order. It makes no judgement. The real model arrives in milestone 2.
 const scripted = functionModel({
@@ -34,10 +34,10 @@ const investigation = defineWorkflow({
 }).workflow;
 
 const remedy = defineWorkflow({
-  id: "caseward-remedy", name: "Carry out an action and check it",
+  id: "caseward-remedy", name: "Follow an action until it is proven complete",
   steps: [
     inputStep(),
-    toolStep("act", "carry_out", { arguments: {} }),
+    toolStep("act", "take_result", { arguments: {} }),
     waitStep("outcome", { resumeKey: "outcome", reason: "Waiting for the provider to finish" }),
     toolStep("verify", "check_outcome", { arguments: {} }),
     outputStep("final", { input: { outcome: "{{nodes.verify.content}}" } }),
@@ -50,10 +50,10 @@ async function runWorkflow(session: Session, options: Options, which: "investiga
     name, description, inputSchema: {},
     execute: async () => { if (raised) throw raised; try { return (await work()) as any; } catch (error) { raised ??= error; throw error; } },
   });
-  const guarded = investigationTools(session, options.provider).map((t) => ({ ...t, execute: async (...args: any[]) => { try { return await (t as any).execute(...args); } catch (error) { raised ??= error; throw error; } } }));
+  const guarded = investigationTools(session, options.courier).map((t) => ({ ...t, execute: async (...args: any[]) => { try { return await (t as any).execute(...args); } catch (error) { raised ??= error; throw error; } } }));
   const app = createOmega({
     tools: which === "investigation" ? [...(guarded as any[]), step("decide", "Apply the case's policy", () => decide(session))]
-      : [step("carry_out", "Carry out the permitted action once", () => carryOut(session, options.provider, options.lookAgainMs ?? 400)), step("check_outcome", "Read the outcome back", () => checkOutcome(session, options.provider))],
+      : [step("take_result", "Take in what the dispatcher recorded", () => takeResult(session)), step("check_outcome", "Read the outcome back", () => checkOutcome(session))],
     providers: [scripted],
   });
   const store = new PostgresWorkflowRunStore({ client: session.db as any, connect: session.connect as any, schema: "omega", createTable: false });
@@ -67,9 +67,10 @@ async function runWorkflow(session: Session, options: Options, which: "investiga
   const thread = `${session.caseId}:${which}:${key}`;
   let run: { status: string };
   try { run = await go(afresh ? `${thread}:owner-${session.epoch}` : thread); } catch (error) {
-    if ((error as Error).name !== "WorkflowThreadBusyError") throw error;
+    if (!["WorkflowThreadBusyError", "WorkflowGraphChangedError"].includes((error as Error).name)) throw error;
     // The worker we took over from is still alive on this machine, so Omega won't continue its run. The database already refuses
-    // its writes. Every step can be repeated safely, so run this stage again from the shared record.
+    // its writes. Or an earlier version of this program left the run half-finished, and its steps have changed since.
+    // Every step can be repeated safely, so run this stage again from the shared record.
     run = await go(`${thread}:owner-${session.epoch}`);
   }
   if (raised) throw raised;
@@ -98,29 +99,24 @@ async function step(session: Session, options: Options): Promise<boolean> {
     case "NEEDS_INFO": return handleAnswer(session);
     case "AWAITING_APPROVAL": return handleApproval(session);
     case "HUMAN_REVIEW": {
-      // An action may still be out there. Keep looking for it, but never send it again from here.
+      // The dispatcher may still learn what became of an earlier action. It never sends while a person has the case.
       const a = await currentAction(session.db, c.id);
-      if (a && unsettled(a)) {
-        if (a.status === "CONFIRMED") { if ((await checkOutcome(session, options.provider)).status === "settled") return true; }
-        else if (await findOnly(session, options)) return true;
-      }
-      if (await handleDecision(session, options.provider)) return true;
-      if (unsettled(a)) await lookAgainLater(session, options);
-      return false;
+      if (a?.news) { await takeResult(session); if (a.status === "SETTLED") await checkOutcome(session); return true; }
+      return handleDecision(session);
     }
     case "ACTION_IN_PROGRESS": case "FOLLOWING_UP": {
       const a = await currentAction(session.db, c.id);
       if (!a) throw new Error("the case has no action to follow");
+      if (inHand(a)) { await lookAgainLater(session, options); return false; } // the dispatcher has it. It wakes this case when there is news
       let state = "started";
-      if (a.status === "CONFIRMED") {
+      if (c.status === "FOLLOWING_UP") {
         const { late, over } = (await session.db.query("SELECT c.evidence_version > p.evidence_version AS late, EXISTS (SELECT 1 FROM commitments WHERE action_key = $2 AND due_demo <= demo_now()) AS over FROM complaints c, proposals p WHERE c.id = $1 AND p.id = $3", [c.id, a.action_key, a.proposal_id])).rows[0];
-        if (late) await session.change((db) => say(db, c.id, "managers", `late-evidence:${c.evidence_version}`, "New evidence arrived after this action was sent. It can't be recalled. Please read it."));
-        const found = await options.provider.find(a.provider_key).catch(() => undefined);
-        if (found?.found?.status === "settled" || over) state = "ready";
+        if (late && !(a.kind === "courier_trace" && a.status === "SETTLED")) await session.change((db) => say(db, c.id, "managers", `late-evidence:${c.evidence_version}`, "New evidence arrived after this action was sent. It can't be recalled. Please read it."));
+        if (a.status === "SETTLED" || over) state = "ready";
         else { await lookAgainLater(session, options); return false; }
       }
       let result = await runWorkflow(session, options, "remedy", a.action_key, state === "ready" ? { outcome: "ready to check" } : undefined);
-      // Omega says it is waiting for the provider, but our record says nothing was confirmed. The record decides: do the step again, which looks before sending.
+      // Omega says it is waiting for the provider, but our record says nothing was confirmed. The record decides: do the step again.
       if (result === "waiting" && c.status === "ACTION_IN_PROGRESS" && (await read(session)).status === c.status) result = await runWorkflow(session, options, "remedy", a.action_key, undefined, true);
       if (result === "waiting" && (await read(session)).status === c.status && c.status === "ACTION_IN_PROGRESS") throw new Error("the action did not move forward");
       return true;
@@ -129,24 +125,11 @@ async function step(session: Session, options: Options): Promise<boolean> {
   }
 }
 
-/** While a person holds the case: record the action if the provider has it, otherwise leave everything as it is. */
-async function findOnly(session: Session, options: Options) {
-  const a = await currentAction(session.db, session.caseId);
-  const seen = await options.provider.find(a!.provider_key).catch(() => undefined);
-  if (!seen?.found) return false;
-  await carryOut(session, options.provider, 0);
-  return true;
-}
-
-/** The same provider, with each request shown as its own stage, so a request that never ends is noticed. */
-const watched = (p: Provider): Provider => ({
-  scans: (order) => during("asking the courier", limits.courier, () => p.scans(order)),
-  find: (key) => during("looking up an action", limits.provider * 1.5, () => p.find(key)),
-  send: (request) => during("sending an action", limits.provider, () => p.send(request)),
-});
+/** The same courier, with each request shown as its own stage, so a request that never ends is noticed. */
+const watched = (c: Courier): Courier => ({ scans: (order) => during("asking the courier", limits.courier, () => c.scans(order)) });
 
 export async function handleCase(pool: pg.Pool, caseId: string, given: Options): Promise<"busy" | "done" | "outdated" | "will retry"> {
-  const options = { ...given, provider: watched(given.provider) };
+  const options = { ...given, courier: watched(given.courier) };
   const session = await takeCase(pool, caseId, options.owner);
   if (!session) return "busy";
   // One deadline for the whole case, moved only by lasting progress. Going round in circles doesn't extend it.
@@ -175,7 +158,7 @@ async function work(session: Session, options: Options): Promise<"done" | "outda
 const canGoToPerson = ["INVESTIGATING", "NEEDS_INFO", "AWAITING_APPROVAL", "ACTION_IN_PROGRESS", "FOLLOWING_UP"];
 async function giveUp(db: Db, c: Case) {
   if (!canGoToPerson.includes(c.status)) return;
-  await db.query("UPDATE actions SET status = 'CANCELLED' WHERE complaint_id = $1 AND status = 'INTENDED'", [c.id]); // never sent, so a person may decide afresh
+  await db.query("SELECT cancel_unsent($1)", [c.id]); // never sent, so a person may decide afresh
   await toPerson(db, c, "CASEWARD tried several times and couldn't finish this step. If an action was in progress, its outcome may be unknown: check with the provider.", "We've hit a problem we couldn't get past on our own.");
 }
 

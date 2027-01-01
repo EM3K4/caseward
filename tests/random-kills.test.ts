@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { parallel, startWorker, steps, until, world, type World } from "./helpers.ts";
 
-let w: World;
-before(async () => { w = await world(); });
-after(() => w?.close());
+let w: World, dispatcher: ReturnType<World["keepDispatching"]>;
+before(async () => { w = await world(); dispatcher = w.keepDispatching(); });
+after(async () => { await dispatcher?.stop(); await w?.close(); });
 const { approved, isAt, finish, exactlyOne } = steps(() => w);
 
 test(`${parallel === 1 ? "four" : "twelve"} cases, workers killed at random moments: one refund each`, { concurrency: true }, async (t) => {

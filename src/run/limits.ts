@@ -9,7 +9,10 @@ export const limits = {
   work: 120_000,          // one step of a case, without meaningful progress
   queue: 15_000,          // reading the list of cases: a database operation (10 s) plus 5 s for that limit to act first
   courier: 20_000,        // a courier request (15 s) plus 5 s
-  provider: 20_000,       // a provider request (its own hard limit is 5 s), so this only catches a limit that didn't work
+  send: 5_000,            // one request to the payment provider, from connecting to its full answer. Provider-specific; ours is simulated
+  permit: 5_000,          // after permission is saved, how long the dispatcher may still begin sending. Our choice
+  dispatch: 1_000,        // how often the dispatcher looks for work. Our choice
+  settling: 5_000,        // how often it asks about an accepted action that isn't complete yet. Our choice
   grace: 5_000,           // between asking a worker to stop and forcing it
   check: 1_000,           // how often the parent checks on the worker. Our choice
   standby: 5_000,         // how often a parent that isn't leading tries to. Our choice

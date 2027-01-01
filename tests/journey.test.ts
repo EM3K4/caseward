@@ -47,8 +47,8 @@ describe("1. new evidence cancels an approval", () => {
   test("evidence arriving after the action is prepared, one moment before it is sent", async () => {
     const c = await w.newCase();
     await w.run(c.id); await w.approve(c.id);
-    const { onReached } = await import("../src/case/session.ts");
-    onReached(async (point) => { if (point === "before-action") { onReached(async () => {}); await w.customerReply(w.web, "cu1", c.id, "My neighbour has just brought it round"); } });
+    await w.work(c.id); assert.equal((await w.action(c.id)).status, "INTENDED");
+    await w.dispatch({ onlyCase: c.id, reached: async (point) => { if (point === "claimed") await w.customerReply(w.web, "cu1", c.id, "My neighbour has just brought it round"); } });
     await w.run(c.id);
     assert.equal((await w.provider.ledger(c.orderId)).length, 0);
     assert.deepEqual((await w.rows("SELECT status FROM actions WHERE complaint_id = $1", c.id)).map((a) => a.status), ["CANCELLED"]);

@@ -26,7 +26,7 @@ export async function versionOne(): Promise<World & { saved: Saved }> {
     await client.query("COMMIT");
   } finally { client.release(); }
   const ledger = join(mkdtempSync(join(tmpdir(), "caseward-ledger-")), "ledger.jsonl"); writeFileSync(ledger, saved.ledger.map((e) => JSON.stringify(e) + "\n").join(""));
-  w.provider.stop(); w.provider = await startProvider(ledger); w.options.provider = w.provider.client;
+  w.provider.stop(); w.provider = await startProvider(ledger); w.options.courier = w.provider.courier;
   for (const [name, c] of Object.entries(saved.cases)) await w.provider.control("scans", { orderId: c.orderId, scans: name === "person" ? { status: "DELIVERED", address: "Flat 4B, Rose Court, 560034", otpVerified: true } : wrongAddress });
   return Object.assign(w, { saved });
 }
