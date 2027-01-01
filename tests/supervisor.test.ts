@@ -76,13 +76,14 @@ describe("stopping and versions", { concurrency: parallel }, () => {
     } finally { await s.stop(); await w.close(); }
   });
 
-  test("the database moves to a newer version: the old program stops working, stays up, and changes nothing", async () => using({ env: { WORKER_TEST_PAUSE_AT: "courier-read" }, limits: { ...quick, work: 60_000 } }, async (w, s) => {
+  for (const first of ["the parent", "the worker"]) test(`the database moves to a newer version, and ${first} ends first: the old program stops working, stays up, and changes nothing but to let go of its case`, async () => using({ env: { WORKER_TEST_PAUSE_AT: "courier-read" }, limits: { ...quick, work: 60_000 } }, async (w, s) => {
     const c = await w.newCase(), later = [...loadUpgrades(), upgradeFrom(loadUpgrades().length + 2, "made-up", "ALTER TABLE complaints ADD COLUMN made_up int")];
     await until("the worker to be busy", () => s.points().at(-1) === "courier-read"); const pid = s.workerPid()!;
-    await prepareDatabase(w.adminUrl, later); const record = () => w.one("SELECT (SELECT to_jsonb(x) FROM complaints x WHERE id = $1) AS c, (SELECT count(*) FROM complaint_events) AS e, (SELECT count(*) FROM evidence) AS v", c.id), before = await record();
+    await prepareDatabase(w.adminUrl, later); const record = () => w.one("SELECT (SELECT to_jsonb(x) - ARRAY['owner_epoch', 'owner_run', 'owner_until', 'owner_locked', 'next_try_real'] FROM complaints x WHERE id = $1) AS c, (SELECT count(*) FROM evidence WHERE complaint_id = $1) AS v", c.id), before = await record();
+    if (first === "the worker") process.kill(pid, "SIGKILL"); // its parent still leads for a moment, and may free the case that worker held
     await until("the parent to notice", () => s.status().state === "WRONG_VERSION"); assert.equal(alive(pid), false);
     const count = (await runs(w)).length; await w.newCase(wrongAddressAgain); await moment(1_000);
-    assert.equal(s.status().state, "WRONG_VERSION"); assert.equal(s.workerPid(), undefined); assert.equal((await runs(w)).length, count, "no new worker"); assert.deepEqual((await record()).c, before.c);
+    assert.equal(s.status().state, "WRONG_VERSION"); assert.equal(s.workerPid(), undefined); assert.equal((await runs(w)).length, count, "no new worker"); assert.deepEqual((await record()).c, before.c); assert.equal((await record()).v, before.v);
     assert.match(await refusedWith(w.worker.query("SELECT caseward.take_case($1, $2, NULL, 30000)", [c.id, later.length])), /CW005/);
   }));
 });
