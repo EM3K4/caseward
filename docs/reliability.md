@@ -108,6 +108,7 @@ A timeout, a dropped line, an unexpected answer or a crash after permission all 
 - **Not "exactly once".** It promises at most one request without repeat protection, and repeats under one key with it. Whether one key means one refund is the provider's guarantee.
 - **One narrow gap remains.** A dispatcher frozen between its last check and its first byte can still send after it has lost the lead. It is the one request it had permission for. The database has already counted it, so no second one can follow. A test shows this.
 - If a dispatcher stops between permission and sending, nothing was sent, but CASEWARD can't know that. Without repeat protection, a person must then find out.
+- The worker still reads the order and courier records, so a misbehaving worker could write down a wrong reading. It can't invent the payment provider's answer, and a refund still needs a manager.
 - The guarantees of each provider are typed in by us. A wrong entry would make these rules wrong. Only a simulated provider exists.
 - Someone with full access to the database server can switch the rules off.
 

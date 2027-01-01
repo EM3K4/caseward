@@ -19,7 +19,7 @@ git clone https://github.com/EM3K4/caseward.git
 cd caseward && npm ci && npm test
 ```
 
-This starts a temporary PostgreSQL 18 server, runs everything in about three minutes, and removes the server. `npm start` starts the program itself with a local database and simulated providers. It has no pages yet, only `/health`.
+This starts a temporary PostgreSQL 18 server, runs everything in about four minutes, and removes the server. `npm start` starts the program itself with a local database and simulated providers. It has no pages yet, only `/health`.
 
 To use your own test server instead, set `TEST_DATABASE_URL` to a login that can create databases and roles.
 
