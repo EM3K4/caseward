@@ -62,6 +62,7 @@ try {
   await until("the database to be ready", async () => (await one("SELECT max(version) AS v FROM caseward.schema_version")).v === programVersion);
   if (!exists) await admin.query(`COMMENT ON SCHEMA caseward IS '${TEMPORARY.replaceAll("'", "''")}'`);
   await remember(`start ${boot}`);
+  if (process.env.RENDER_EXTERNAL_URL) setInterval(() => void fetch(`${process.env.RENDER_EXTERNAL_URL}/health`).catch(() => {}), 300_000).unref();
   if (boot === 1) {
     await admin.query("INSERT INTO caseward.businesses VALUES ('b1', 'Shop One')"); await admin.query("INSERT INTO caseward.users (id, display_name, role, business_id, business_role) VALUES ('cu1', 'Customer One', 'customer', NULL, NULL), ('m1', 'Manager One', 'business', 'b1', 'manager')"); await people.publishPolicy(web, "m1", "b1", policy);
     const a = await midRefund(1); process.kill((await workerPid())!, "SIGKILL"); say("BROKE IT: worker killed in the middle of a refund"); let t = Date.now(); await finish(a); say(`case 1 finished with one refund, ${((Date.now() - t) / 1000).toFixed(1)} s after the kill, with nobody's help`);
@@ -73,8 +74,16 @@ try {
     const id = (await one("SELECT id FROM caseward.complaints WHERE order_id = 'LIVE-3'")).id; await until("case 3 to reach the manager", isAt(id, "AWAITING_APPROVAL")); say(`the platform restarted the container, and case 3 went on to the manager ${((Date.now() - began) / 1000).toFixed(1)} s after it started, with nobody's help`);
     await approve(id); await finish({ id, orderId: "LIVE-3" }); say("case 3 finished with one refund"); await report(); say(`Memory: ${memory()}`); say("READY: waiting for a new deploy to overlap with this container");
   }
-  if (boot >= 3) {
+  const { at: arrived, other } = (await admin.query("SELECT clock_timestamp()::text AS at, (SELECT holder FROM caseward.runtime_leader WHERE until_real > clock_timestamp() AND epoch > 0) AS other")).rows[0];
+  if (boot >= 3 && !other) {
+    // Nobody else leads, so the old container was already gone. That proves nothing about an overlap: stay running, and let the next deploy try this step again.
+    await remember(`start ${boot - 1}`); say("NO OVERLAP: the old container was already gone, so this step isn't counted"); await until("this container to lead", async () => (await health()).state === "ACTIVE", 600_000); say("READY: waiting for a new deploy to overlap with this container");
+  } else if (boot >= 3) {
+    say(`another container leads now: ${other}`);
     const c = await open(boot + 1); say("case opened while two containers may be running"); await until("this container to lead", async () => (await health()).state === "ACTIVE", 600_000); say("this container leads now");
-    await until("a proposal", isAt(c.id, "AWAITING_APPROVAL")); await approve(c.id); await finish(c); say(`case ${boot + 1} finished with one refund`); await report(); say(`Memory: ${memory()}`); await remember(`start ${boot} finished`); ending = true; await stopApp(); await idle("LIVE CHECK FINISHED, ALL PASSED");
+    await until("a proposal", isAt(c.id, "AWAITING_APPROVAL")); await approve(c.id); await finish(c); say(`case ${boot + 1} finished with one refund`);
+    const together = (await admin.query("SELECT round(extract(epoch FROM max(ended_real) - $1::timestamptz)::numeric, 1)::float AS s FROM caseward.worker_runs WHERE leader_epoch < (SELECT max(leader_epoch) FROM caseward.worker_runs)", [arrived])).rows[0].s;
+    if (!(together > 0)) throw new Error("the two containers never worked at the same time"); say(`the old container's worker went on for ${together} s after this container arrived`);
+    await report(); say(`Memory: ${memory()}`); await remember(`start ${boot} finished`); ending = true; await stopApp(); await idle("LIVE CHECK FINISHED, ALL PASSED");
   }
 } catch (error) { say(`LIVE CHECK FAILED: ${(error as Error).message.replace(/postgres(ql)?:\/\/\S+/g, "[url]")}`); await report().catch(() => {}); await remember(`start ${boot} failed`).catch(() => {}); ending = true; await stopApp(); await idle("LIVE CHECK ENDED WITH A FAILURE"); }
