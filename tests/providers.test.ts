@@ -40,6 +40,16 @@ describe("kinds of provider", { concurrency: parallel }, () => {
       const server = createServer((_, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ found }))); await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
       try { const other = paymentsClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, "x"); assert.equal((await other.send(r, () => true)).how, "accepted"); for (const change of [{ key: "K:2" }, { orderId: "two" }, { amount: 20 }, { kind: "replacement" }, { ref: "" }, { status: "pending" }]) { found = { ...good, ...change }; assert.equal((await other.send(r, () => true)).how, "unclear", JSON.stringify(change)); } } finally { server.close(); }
     });
+    test("asking turns up a record under our key, but for another order, amount or kind: it is never taken as this refund", async () => {
+      const r = { key: "K:1", kind: "refund", orderId: "one", amount: 10, currency: "INR" }, good = { ...r, ref: "X", status: "settled" }; let found: object = good;
+      const server = createServer((_, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ found }))); await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      try {
+        const other = paymentsClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, "x"); assert.equal((await other.find(r)).how, "found"); for (const change of [{ key: "K:2" }, { orderId: "two" }, { amount: 20 }, { kind: "replacement" }]) { found = { ...good, ...change }; assert.equal((await other.find(r)).how, "unavailable", JSON.stringify(change)); }
+        // And all the way through: a partial refund on the provider's side doesn't complete this one
+        const c = await unclear(w(), { loseReply: true }), a = await w().action(c.id); found = { ref: `X-${c.id}`, status: "settled", key: a.provider_key, kind: "refund", orderId: c.orderId, amount: 1 }; for (let i = 0; i < 2; i++) await w().dispatch({ onlyCase: c.id, payments: { ...w().provider.payments, find: other.find } });
+        assert.equal((await w().action(c.id)).status, "UNKNOWN"); await w().run(c.id); assert.deepEqual([(await w().action(c.id)).status, (await w().action(c.id)).provider_ref], ["CONFIRMED", (await w().provider.ledger(c.orderId))[0].ref]);
+      } finally { server.close(); }
+    });
     test("killed while asking: the next dispatcher asks again and finishes", async () => {
       const c = await unclear(w(), { loseReply: true }), d = startDispatcher(w(), { killAt: "looked" }); assert.equal(await d.exited, "SIGKILL"); assert.equal((await w().action(c.id)).status, "UNKNOWN");
       await leadAndDispatch(w()); await w().run(c.id); assert.deepEqual(await w().provider.count(c.orderId), once); assert.deepEqual(await state(w(), c.id), ["CONFIRMED", "FOLLOWING_UP"]);

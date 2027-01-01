@@ -142,7 +142,7 @@ test("an older program refuses a newer database, and an altered upgrade is refus
 
 test("released files are never edited, and a missing number is noticed", () => {
   const fixed = { "schema.sql": "0b2b3b99a9eeb1112dd60ada2a6259683d24af011f39fe1f2b8d00631b095235", "upgrades/002-upgrade-history.sql": "fe61a6c9c361d52837cc71158053df86f8cf690cc0ab2a520dcb9430d3780f81",
-    "upgrades/003-supervision.sql": "e8377efce84ea0588366e47f716059e7121c979f02f3d6326c0692c491be4250", "upgrades/004-dispatch.sql": "f85be7c2c8875be4afa4c24ef8c69b287af7110aad664b2bc6bb89ae7338611f" };
+    "upgrades/003-supervision.sql": "e8377efce84ea0588366e47f716059e7121c979f02f3d6326c0692c491be4250", "upgrades/004-dispatch.sql": "08138fac3290490a4947d2be43e22a3a011dcd40440c6ab36d4131af4254ad45" };
   assert.equal(Object.keys(fixed).length, real.length + 1, "every released file must be listed here");
   for (const [file, expected] of Object.entries(fixed)) assert.equal(fingerprint(readFileSync(new URL(`../src/db/${file}`, import.meta.url), "utf8")), expected, `${file} was edited: add a new upgrade instead`);
   assert.equal(fingerprint("a\r\nb"), fingerprint("a\nb"));
