@@ -265,7 +265,7 @@ This is the planned command. It starts the database, web server, simulated provi
 | Service | Free allowance | Card | Effect on CASEWARD |
 |---|---|---|---|
 | [Render](https://render.com/docs/free) | 512 MB, 0.1 CPU, 750 hours a month; sleeps after 15 idle minutes | [Not required](https://render.com/hosting/nodejs) | Wakes in about a minute; may restart at any time, and CASEWARD resumes |
-| [Supabase](https://supabase.com/pricing) | 2 projects, 500 MB each, [200 pooler clients](https://supabase.com/docs/guides/platform/compute-and-disk) | Not asked for when the project was created | [Pauses after a quiet week](https://supabase.com/docs/guides/platform/free-project-pausing); needs daily use 7 to 16 January |
+| [Supabase](https://supabase.com/pricing) | 2 projects, 500 MB each, [200 pooler clients](https://supabase.com/docs/guides/platform/compute-and-disk) | Not asked for when the project was created | [Pauses after a quiet week](https://supabase.com/docs/guides/platform/free-project-pausing); needs regular use until the final on 23 January |
 | [Groq](https://console.groq.com/docs/rate-limits) | 100 requests a day, 8,000 tokens a minute **[tested]**; 10 requests a minute listed | [Only mentioned for upgrading](https://console.groq.com/docs/billing-faqs) | About 12 to 20 complaints a day (estimate) |
 | [Future AGI](https://docs.futureagi.com/docs/billing/concepts/what-you-are-billed-for) | 50 GB, 50,000 trace events, 2,000 AI credits | Its blog says no | Enough for the project; calls are refused at the limit, not billed |
 
@@ -297,7 +297,7 @@ Pass or fail comes from database records first. AI scoring is a second opinion, 
 
 ## 18. Milestones
 
-Submission closes 7 January, 11:59 PM IST. Each milestone must pass before the next starts.
+Submission closes 15 January 2027, 11:59 PM IST. Round 1 is on 16 and 17 January, the final on 23 January. Each milestone must pass before the next starts. The targets below were set for an earlier deadline, 7 January.
 
 | # | Milestone | Done when | Target |
 |---|---|---|---|
