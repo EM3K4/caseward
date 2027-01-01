@@ -35,6 +35,8 @@ const once = (base: string, method: "GET" | "POST", path: string, token: string,
     response.on("end", () => end(() => { try { done({ status: response.statusCode!, body: JSON.parse(Buffer.concat(parts).toString()) }); } catch { done({ status: response.statusCode!, body: undefined }); } }));
   });
 });
+/** The same key isn't enough: the record must be for this order, this amount and this kind of action. */
+const isAbout = (e: any, r: Request) => e.key === r.key && e.kind === r.kind && e.orderId === r.orderId && e.amount === r.amount;
 const reason = (error: unknown) => String((error as { code?: string }).code ?? (error as Error).message).slice(0, 100);
 const read = (e: any): Found | undefined => (typeof e?.ref === "string" && e.ref && ["accepted", "settled"].includes(e.status) ? { ref: e.ref, settled: e.status === "settled", result: e.result } : undefined);
 
@@ -46,16 +48,16 @@ export const paymentsClient = (base: string, token: string, limitMs = 5_000) => 
     let reply: Reply;
     try { reply = await once(base, "POST", "/actions", token, limitMs, request, mayStart); } catch (error) { return { how: error instanceof NeverLeft ? "never_left" : "unclear", why: reason(error) }; }
     const e = reply.body?.found, found = read(e);
-    if (reply.status === 200 && found && e.key === request.key && e.kind === request.kind && e.orderId === request.orderId && e.amount === request.amount) return { how: "accepted", why: found.ref, ...found };
+    if (reply.status === 200 && found && isAbout(e, request)) return { how: "accepted", why: found.ref, ...found };
     return { how: clearNo.includes(reply.status) ? "refused" : "unclear", why: reply.status === 200 ? "the answer is about something else" : `answered ${reply.status}` };
   },
   /** Asking changes nothing, so it may be repeated. */
-  find: async (request: Pick<Request, "key">): Promise<Look> => {
+  find: async (request: Request): Promise<Look> => {
     try {
       const { status, body } = await once(base, "GET", `/actions?key=${encodeURIComponent(request.key)}`, token, limitMs), found = read(body?.found);
-      if (status === 200 && found && body.found.key === request.key) return { how: "found", why: found.ref, ...found };
+      if (status === 200 && found && isAbout(body.found, request)) return { how: "found", why: found.ref, ...found };
       if (status === 200 && body?.found === null) return { how: "not_found", why: "it has no record" };
-      return { how: "unavailable", why: `answered ${status}` };
+      return { how: "unavailable", why: status === 200 ? "the answer is about something else" : `answered ${status}` };
     } catch (error) { return { how: "unavailable", why: reason(error) }; }
   },
 });

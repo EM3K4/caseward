@@ -317,12 +317,12 @@ DECLARE s record; n int := 0; BEGIN
   RETURN n; END $$;
 
 -- What is due now. "open" is a permission this same dispatcher was given but hasn't accounted for.
-CREATE FUNCTION dispatch_work(mine bigint, me uuid, with_provider text) RETURNS TABLE (key text, complaint text, task text, number bigint, lookup_key text) LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp AS $$ BEGIN
+CREATE FUNCTION dispatch_work(mine bigint, me uuid, with_provider text) RETURNS TABLE (key text, complaint text, task text, number bigint, asked jsonb) LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp AS $$ BEGIN
   PERFORM require_lead(mine);
-  RETURN QUERY SELECT s.action_key, a.complaint_id, 'open', s.id, NULL FROM send_permits s JOIN actions a USING (action_key) WHERE s.outcome IS NULL AND s.leader_epoch = mine AND s.holder = me
-    UNION ALL SELECT f.action_key, f.complaint_id, 'confirmation', f.id, CASE WHEN v.lookup THEN a.provider_key END FROM provider_confirmations f JOIN actions a USING (action_key) JOIN action_outbox o USING (action_key) LEFT JOIN payment_providers v ON v.name = o.provider AND v.name = with_provider WHERE f.handled_real IS NULL;
-  RETURN QUERY SELECT x.action_key, x.complaint_id, x.task, NULL::bigint, x.provider_key FROM (
-    SELECT o.action_key, o.complaint_id, o.next_real, a.provider_key, CASE WHEN a.status = 'INTENDED' THEN 'send' WHEN o.provider IS DISTINCT FROM with_provider THEN NULL WHEN v.lookup THEN 'look'
+  RETURN QUERY SELECT s.action_key, a.complaint_id, 'open', s.id, NULL::jsonb FROM send_permits s JOIN actions a USING (action_key) WHERE s.outcome IS NULL AND s.leader_epoch = mine AND s.holder = me
+    UNION ALL SELECT f.action_key, f.complaint_id, 'confirmation', f.id, CASE WHEN v.lookup THEN o.request END FROM provider_confirmations f JOIN actions a USING (action_key) JOIN action_outbox o USING (action_key) LEFT JOIN payment_providers v ON v.name = o.provider AND v.name = with_provider WHERE f.handled_real IS NULL;
+  RETURN QUERY SELECT x.action_key, x.complaint_id, x.task, NULL::bigint, x.request FROM (
+    SELECT o.action_key, o.complaint_id, o.next_real, o.request, CASE WHEN a.status = 'INTENDED' THEN 'send' WHEN o.provider IS DISTINCT FROM with_provider THEN NULL WHEN v.lookup THEN 'look'
       WHEN a.status = 'UNKNOWN' AND v.protected_for IS NOT NULL AND o.held IS NULL AND c.status = 'ACTION_IN_PROGRESS' THEN 'send' END AS task
     FROM action_outbox o JOIN actions a USING (action_key) JOIN complaints c ON c.id = o.complaint_id LEFT JOIN payment_providers v ON v.name = o.provider
     WHERE o.next_real <= clock_timestamp() AND (a.status IN ('INTENDED', 'UNKNOWN', 'CONFIRMED') OR (a.status = 'NOT_EXECUTED' AND c.status = 'HUMAN_REVIEW' AND c.round = a.round))) x

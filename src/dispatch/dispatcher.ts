@@ -8,7 +8,7 @@ import { pick, spread, type Limits } from "../run/limits.ts";
 import type { Payments, Request, Sent } from "./payments.ts";
 
 export type DispatchSetup = { dispatcherUrl: string; provider: string; payments: Payments };
-type Work = { key: string; complaint: string; task: "open" | "confirmation" | "look" | "send"; number: string | null; lookup_key: string | null };
+type Work = { key: string; complaint: string; task: "open" | "confirmation" | "look" | "send"; number: string | null; asked: Request | null };
 type Options = {
   pool: pg.Pool; epoch: string; provider: string; payments: Payments; limits: Limits; leading: () => boolean; log: (line: string) => void;
   /** For tests: names the exact moments where a crash matters, looks at one case only, or stands in for a process frozen just after its last check. */
@@ -78,22 +78,22 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
     await reached("recorded");
   }
 
-  async function look(key: string, lookupKey: string) {
-    const seen = await payments.find({ key: lookupKey }), found = seen.how === "found" ? seen : undefined;
+  async function look(key: string, asked: Request) {
+    const seen = await payments.find(asked), found = seen.how === "found" ? seen : undefined;
     await reached("looked");
     return (await ask("record_look($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", epoch, key, seen.how, found?.ref ?? null, found?.settled ?? false, found?.result ?? null, seen.why, delays(), MOST, limits.settling))[0].answer as boolean;
   }
 
-  async function handle({ key, task, number, lookup_key }: Work) {
+  async function handle({ key, task, number, asked }: Work) {
     if (task === "open") {
       // Given to this same dispatcher. Either its result couldn't be saved yet, or the permission's own reply never reached us, and then nothing was sent.
       return save(number!, results.get(number!)?.sent ?? { how: "never_left", why: "the permission never arrived, so nothing was sent" });
     }
     if (task === "confirmation") {
-      if (lookup_key) await look(key, lookup_key); // the provider's own record comes before anyone's account of it
+      if (asked) await look(key, asked); // the provider's own record comes before anyone's account of it
       return void await ask("apply_confirmation($1, $2)", epoch, number);
     }
-    if (task === "look") { if (await look(key, lookup_key!)) await send(key); return; }
+    if (task === "look") { if (await look(key, asked!)) await send(key); return; }
     return send(key);
   }
 
