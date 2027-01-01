@@ -71,3 +71,14 @@ export function watchWorkers(everyMs = 250) {
     return [...[...seen].map(([pid, s]) => `process ${pid}: worker ${name(s.token)}, seen ${clock(s.from)} to ${clock(s.last)}${s.frozen ? ", frozen for a while" : ""}`), `most worker processes alive at once in this container: ${most} (${looks} looks, never more than ${widest} ms apart)`];
   } };
 }
+
+/** The platform's own peak counts cached files, which the system drops when memory is needed. So this follows the part that can't be dropped, and says whether anything was ever ended for lack of memory. */
+export function watchMemory(everyMs = 500, at = "/sys/fs/cgroup/") {
+  const number = (text: string, name: string) => Number(new RegExp(`^${name} (\\d+)$`, "m").exec(text)?.[1] ?? NaN), mb = (n: number) => Math.round(n / 1048576); let most = 0;
+  const look = () => { try { const stat = readFileSync(`${at}memory.stat`, "utf8"); most = Math.max(most, Number(readFileSync(`${at}memory.current`, "utf8")) - number(stat, "inactive_file") - number(stat, "active_file")); } catch { /* not measurable here */ } };
+  const timer = setInterval(look, everyMs); timer.unref(); look();
+  return () => { look(); try {
+    const limit = Number(readFileSync(`${at}memory.max`, "utf8")); if (!(mb(limit) <= 1024)) return "not measurable here"; const events = readFileSync(`${at}memory.events`, "utf8");
+    return `in use, without cached files: ${mb(most)} of ${mb(limit)} MB at most; with cached files: ${mb(Number(readFileSync(`${at}memory.peak`, "utf8")))} MB at most; ended for lack of memory: ${number(events, "oom_kill")} process(es)`;
+  } catch { return "not measurable here"; } };
+}

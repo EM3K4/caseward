@@ -1,10 +1,11 @@
 // Runs the tests on the hosted services, one file at a time, and shows the results on a plain page. A test deployment, not the application.
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { openClient } from "../src/db/connect.ts";
+import { watchMemory } from "./evidence.ts";
 
 const { DATABASE_URL, PORT = "10000", PATH, CHECK_REF = "local copy" } = process.env;
 if (!DATABASE_URL) { console.error("DATABASE_URL is needed"); process.exit(1); }
@@ -17,7 +18,7 @@ const all = ["old-program", "supervisor", "takeover", "real-limits", "protection
 const files = process.env.CHECK_FILES?.split(",").filter((f) => all.includes(f)) ?? all, lines: string[] = [], started = Date.now();
 let state = "running";
 const seconds = () => Math.round((Date.now() - started) / 1000);
-const memory = () => { try { const [now, limit] = ["memory.peak", "memory.max"].map((f) => Number(readFileSync(`/sys/fs/cgroup/${f}`, "utf8")) / 1048576); return limit! <= 1024 ? `${Math.round(now!)} of ${limit} MB at most` : "not measurable here"; } catch { return "not measurable here"; } };
+const memory = watchMemory();
 const say = (line: string) => { lines.push(line); console.log(line); };
 const plain = (text: string) => stripVTControlCharacters(text).replace(/postgres(ql)?:\/\/\S+/g, "[url]").replace(/\b[\w.-]+\.(supabase\.(com|co)|render\.com)\b/g, "[host]");
 
@@ -46,6 +47,7 @@ for (const file of files) {
   });
   child.stderr.on("data", (d) => { const text = plain(String(d)); if (!/TERMINATION NOTICE/.test(text)) say(text.trim().slice(0, 300)); });
   const code = await new Promise((r) => child.once("exit", (c, signal) => r(c ?? signal)));
+  say(`Memory so far: ${memory()}`);
   if (code !== 0) { failed = true; say(`${file} ended with ${code}`); }
 }
 clearInterval(awake);

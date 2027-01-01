@@ -2,19 +2,18 @@
 // Start 1: its worker is killed, then its parent, each in the middle of a refund. Then the whole container ends, and the platform must bring it back.
 // Start 2: the interrupted case must be finished with nobody's help. Start 3 is a new deploy, which overlaps with the old container.
 import { fork, spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { loginFor, openClient, openPool } from "../src/db/connect.ts";
 import { programVersion } from "../src/db/upgrades.ts";
 import * as people from "../src/record/people.ts";
 import { living } from "../src/run/leftovers.ts";
-import { history, watchRecord, watchWorkers } from "./evidence.ts";
+import { history, watchMemory, watchRecord, watchWorkers } from "./evidence.ts";
 import { policy, wrongAddress } from "./helpers.ts";
 
 const { DATABASE_URL, PORT = "10000", PATH, CHECK_REF = "local copy" } = process.env, url = DATABASE_URL!, began = Date.now(), TEMPORARY = "Temporary: created by CASEWARD's hosted check";
 const say = (line: string) => console.log(`LIVE ${((Date.now() - began) / 1000).toFixed(1).padStart(6)} s  ${line}`), sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const memory = () => { try { const [now, limit] = ["memory.peak", "memory.max"].map((f) => Math.round(Number(readFileSync(`/sys/fs/cgroup/${f}`, "utf8")) / 1048576)); return limit! <= 1024 ? `${now} of ${limit} MB at most, this launcher and the simulator included` : "not measurable here"; } catch { return "not measurable here"; } };
+const memory = watchMemory(); // this launcher and the simulator included
 const until = async (what: string, check: () => Promise<unknown>, ms = 240_000) => { for (const start = Date.now(); Date.now() - start < ms; await sleep(250)) if (await check().catch(() => false)) return Date.now() - start; throw new Error(`waited ${ms / 1000} s, but never: ${what}`); };
 const admin = openPool(url, "live-check", 2), one = async (sql: string, ...v: unknown[]) => (await admin.query(sql, v)).rows[0], web = openPool(loginFor(url, "caseward_web").url, "live-check", 1);
 const idle = (state: string) => { say(state); createServer((_, r) => r.end(`${state}\n`)).listen(Number(PORT), "0.0.0.0"); return new Promise<never>(() => {}); };
