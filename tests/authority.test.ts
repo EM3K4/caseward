@@ -10,12 +10,12 @@ const ready = async (w: World) => { const c = await steps(() => w).approved(); a
 
 test("every login on this server: only the dispatcher's can run a sending function, and none but the owner's can write a permission or an action", async (t) => {
   const w = await world({}, undefined, "simulated-neither"); try {
-    const functions = (await w.rows("SELECT oid::regprocedure::text AS f FROM pg_proc WHERE pronamespace = 'caseward'::regnamespace AND proname IN ('dispatch_begin', 'dispatch_work', 'claim_send', 'begin_send', 'record_send', 'record_look', 'apply_confirmation', 'dispatch_trouble', 'save_report', 'hold_action')")).map((r) => r.f); assert.equal(functions.length, 10);
+    const functions = (await w.rows("SELECT oid::regprocedure::text AS f FROM pg_proc WHERE pronamespace = 'caseward'::regnamespace AND proname IN ('dispatch_begin', 'dispatch_work', 'claim_send', 'begin_send', 'record_send', 'record_look', 'apply_confirmation', 'dispatch_trouble', 'hand_in_late', 'save_report', 'hold_action')")).map((r) => r.f); assert.equal(functions.length, 11);
     const roles = await w.rows("SELECT rolname AS name, rolsuper AS super, pg_has_role(oid, (SELECT nspowner FROM pg_namespace WHERE nspname = 'caseward'), 'MEMBER') AS owner FROM pg_roles WHERE rolname NOT LIKE 'pg\\_%' ORDER BY 1");
     const other: string[] = []; for (const r of roles) {
       const may = (await w.rows("SELECT f FROM unnest($2::text[]) f WHERE has_function_privilege($1::name, f::regprocedure, 'EXECUTE') AND has_schema_privilege($1::name, 'caseward', 'USAGE')", r.name, functions)).map((x) => x.f), writes = (await w.rows("SELECT x AS t FROM unnest(ARRAY['actions', 'action_outbox', 'send_permits', 'approvals', 'payment_providers', 'runtime_leader']) x WHERE has_schema_privilege($1::name, 'caseward', 'USAGE') AND (has_any_column_privilege($1::name, 'caseward.' || x, 'UPDATE') OR has_table_privilege($1::name, 'caseward.' || x, 'DELETE, TRUNCATE'))", r.name)).map((x) => x.t);
       if (r.super || r.owner) { other.push(r.name); continue; }
-      assert.equal(may.length, r.name === "caseward_dispatcher" ? 8 : 0, `${r.name} can run ${may}`); assert.deepEqual(writes, [], `${r.name} can change ${writes}`);
+      assert.equal(may.length, r.name === "caseward_dispatcher" ? 9 : 0, `${r.name} can run ${may}`); assert.deepEqual(writes, [], `${r.name} can change ${writes}`);
     }
     t.diagnostic(`evidence: ${roles.length} logins and roles checked: ${roles.map((r) => r.name).join(", ")}`); t.diagnostic(`evidence: owner or server administrator, held back by rules inside the database instead: ${other.join(", ")}`);
   } finally { await w.close(); }

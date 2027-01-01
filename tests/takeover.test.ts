@@ -51,7 +51,7 @@ describe("several parents", { concurrency: parallel }, () => {
       await evidence(t, w, hostedOnly ? watcher : undefined);
     } finally { watcher.stop(); await Promise.all(all.map((s) => s.stop())); }
   }));
-  test("a parent and worker on another machine freeze, are replaced, and wake up: they change nothing and stop", { skip: noWindows }, async (t) => withWorld(async (w, x) => {
+  test("a parent and worker on another machine freeze, are replaced, and wake up: they stop, and change nothing but to hand in one late answer", { skip: noWindows }, async (t) => withWorld(async (w, x) => {
     await watchRecord(w.admin); const watcher = watchWorkers();
     const old = startProgram(w); await old.active(); const c = await midRefund(w, x, 1_000), worker = await workerOf(w);
     process.kill(worker, "SIGSTOP"); old.child.kill("SIGSTOP"); const frozenAt = Date.now(); await w.provider.mode({ replyAfterMs: 0 });
@@ -59,9 +59,9 @@ describe("several parents", { concurrency: parallel }, () => {
     try {
       await until("the next parent to lead", () => next.epoch() !== undefined); assert.ok(Date.now() - frozenAt >= quick.lease! * 0.5, "not before the lead ran out"); assert.equal(alive(worker), true);
       await until("it to finish the action", x.isAt(c.id, "FOLLOWING_UP")); await until("a quiet moment", async () => next.status().worker?.stage === "waiting for work");
-      const saved = () => w.one("SELECT (SELECT count(*) FROM complaint_events) AS e, (SELECT count(*) FROM evidence) AS v, (SELECT count(*) FROM messages) AS m, (SELECT jsonb_agg(to_jsonb(a)) FROM actions a) AS a"), before = await saved();
+      const saved = () => w.one("SELECT (SELECT count(*) FROM complaint_events) AS e, (SELECT count(*) FROM evidence) AS v, (SELECT count(*) FROM messages) AS m, (SELECT max(evidence_version) FROM complaints) AS version, (SELECT jsonb_agg(to_jsonb(a)) FROM actions a) AS a"), before = await saved();
       process.kill(worker, "SIGCONT"); old.child.kill("SIGCONT"); await until("the old worker to stop itself", () => !alive(worker));
-      await until("the old parent to stand by", async () => (await old.health())?.work.state === "STANDBY"); assert.deepEqual(await saved(), before); assert.equal(next.status().state, "ACTIVE", "the new worker isn't disturbed");
+      await until("the old parent to stand by", async () => (await old.health())?.work.state === "STANDBY"); assert.deepEqual(await saved(), { ...before, e: String(Number(before.e) + 1), v: String(Number(before.v) + 1) }); assert.equal((await w.rows("SELECT 1 FROM evidence WHERE source = 'late_answer'")).length, 1, "what the old dispatcher heard, as evidence"); assert.equal(next.status().state, "ACTIVE", "the new worker isn't disturbed");
       await settled(w, x, c); assert.equal((await runs(w)).filter((r) => !r.ended_real).length, 1);
       await evidence(t, w, hostedOnly ? watcher : undefined);
     } finally { watcher.stop(); await next.stop(); old.child.kill("SIGTERM"); await old.exited; }

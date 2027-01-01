@@ -30,17 +30,36 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
   // This one dispatcher. A lead's number isn't enough: only the dispatcher that was given a permission knows whether it used it
   const me = randomUUID();
   // What became of each request this dispatcher was permitted to send, until the database has it
-  const results = new Map<string, Sent>();
+  const results = new Map<string, { sent: Sent; at: Moment; request: Request }>();
 
   const save = async (permit: string, sent: Sent) => {
-    const found = sent.how === "accepted" ? sent : undefined;
+    const found = sent.how === "accepted" ? sent : undefined, mine = results.get(permit);
     const put = (s: Sent) => ask("record_send($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", epoch, me, permit, s.how, found?.ref ?? null, found?.settled ?? false, found?.result ?? null, s.why, delays(), MOST);
     try { await put(sent); } catch (error) {
       if (codeOf(error) !== "23505") throw error;
-      results.set(permit, { how: "unclear", why: "its reference belongs to another action" }); await put(results.get(permit)!);
+      const unclear: Sent = { how: "unclear", why: "its reference belongs to another action" }; if (mine) mine.sent = unclear; await put(unclear);
     }
     results.delete(permit);
   };
+
+  /** This dispatcher is ending. What it still holds goes to the record, or, if it no longer leads, is kept as evidence. That gives nobody permission to send. */
+  async function handInTheRest() {
+    for (const began = moment(); results.size; await pause(limits.check)) {
+      for (const [permit, { sent, at, request }] of results) try {
+        try { await save(permit, sent); } catch (error) {
+          if (!lost(error)) throw error;
+          const found = sent.how === "accepted" ? sent : undefined;
+          await ask("hand_in_late($1, $2, $3, $4, $5, $6, $7, $8, $9)", epoch, me, permit, request, sent.how, found?.ref ?? null, found?.settled ?? false, sent.why, Math.round(since(at)));
+          results.delete(permit); log(`it no longer leads, so its answer (${sent.how}) was kept as evidence`);
+        }
+      } catch (error) {
+        log(`its answer could not be handed in (${reason(error)})`);
+        if (codeOf(error)?.startsWith("CW")) results.delete(permit); // the database has said no, and won't change its mind
+      }
+      if (since(began) > (hurry ? limits.grace : limits.lease * 4)) break; // the database may be away, and that may be why it lost the lead
+    }
+    if (results.size) log(`${results.size} answer(s) are lost. The record stays uncertain`);
+  }
 
   async function send(key: string) {
     await reached("before-claim");
@@ -49,10 +68,10 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
     const asked = moment();
     const { permit, to_send, stopped } = (await ask("begin_send($1, $2, $3, $4, $5)", epoch, me, key, limits.permit, limits.send))[0] as { permit: string | null; to_send: Request; stopped: string | null };
     if (!permit) { if (stopped !== "lead_ending") log(`not sent (${stopped})`); return; }
-    results.set(permit, { how: "unclear", why: "interrupted while sending" }); // whatever happens from here on, it isn't "never sent"
+    const result = { sent: { how: "unclear", why: "interrupted while sending" } as Sent, at: moment(), request: to_send }; results.set(permit, result); // whatever happens from here on, it isn't "never sent"
     await reached("permitted");
     const sent = await payments.send(to_send, () => inTime(asked));
-    results.set(permit, sent);
+    result.sent = sent; result.at = moment();
     await reached("answered");
     await save(permit, sent);
     log(`${sent.how === "accepted" ? "sent and accepted" : sent.how === "refused" ? "refused by the provider" : sent.how === "never_left" ? "nothing was sent" : "outcome UNKNOWN"}`);
@@ -68,7 +87,7 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
   async function handle({ key, task, number, lookup_key }: Work) {
     if (task === "open") {
       // Given to this same dispatcher. Either its result couldn't be saved yet, or the permission's own reply never reached us, and then nothing was sent.
-      return save(number!, results.get(number!) ?? { how: "never_left", why: "the permission never arrived, so nothing was sent" });
+      return save(number!, results.get(number!)?.sent ?? { how: "never_left", why: "the permission never arrived, so nothing was sent" });
     }
     if (task === "confirmation") {
       if (lookup_key) await look(key, lookup_key); // the provider's own record comes before anyone's account of it
@@ -93,23 +112,26 @@ export function createDispatcher({ pool, epoch, provider, payments, limits, lead
     return due.length;
   }
 
-  let stopping = false, wake = () => {}, looked: number | undefined;
+  let stopping = false, hurry = false, wake = () => {}, looked: number | undefined;
   const pause = (ms: number) => new Promise<void>((done) => { const t = setTimeout(done, ms); wake = () => { clearTimeout(t); done(); }; });
+  async function round() {
+    for (let bad = 0; !stopping && leading();) {
+      try { await tick(); bad = 0; looked = performance.now(); } catch (error) {
+        if (lost(error)) { log("it no longer leads"); return; }
+        bad++; log(`the database didn't answer (${reason(error)})`);
+      }
+      if (!stopping) await pause(bad ? pick([limits.dispatch, limits.dispatch * 2, limits.dispatch * 5], bad) : limits.dispatch);
+    }
+  }
   return {
     /** Before anything else: whatever an earlier dispatcher may have sent becomes UNKNOWN. */
     begin: async () => { const n = (await ask("dispatch_begin($1, $2, $3, $4, $5)", epoch, me, provider, delays(), MOST))[0].answer as number; if (n) log(`${n} action(s) may have been sent by an earlier dispatcher: now UNKNOWN`); return n; },
     tick,
     run: async () => {
-      for (let bad = 0; !stopping && leading();) {
-        try { await tick(); bad = 0; looked = performance.now(); } catch (error) {
-          if (lost(error)) { log("it no longer leads"); return; }
-          bad++; log(`the database didn't answer (${reason(error)})`);
-        }
-        if (!stopping) await pause(bad ? pick([limits.dispatch, limits.dispatch * 2, limits.dispatch * 5], bad) : limits.dispatch);
-      }
+      try { await round(); } finally { await handInTheRest(); }
     },
-    /** Finishes the request under way, if any, and starts no other. */
-    stop: () => { stopping = true; wake(); },
+    /** Finishes the request under way, if any, and starts no other. "now": the whole program is ending, so it can't wait long for the database either. */
+    stop: (now = false) => { stopping = true; hurry ||= now; wake(); },
     lookedSecondsAgo: () => (looked === undefined ? null : Math.round((performance.now() - looked) / 1000)),
   };
 }

@@ -26,6 +26,7 @@ for (const frozen of ["before its last check", "in the instant after its last ch
     old.child.kill("SIGCONT"); old.child.send("carry on"); await until("the old dispatcher to end", () => old.child.exitCode !== null); await moment(300); await w.run(c.id);
     const end = await count("the old dispatcher has woken up"), most = frozen === "before its last check" ? 0 : 1;
     assert.deepEqual(end, { requests: most, refunds: most }); assert.equal((await w.action(c.id)).status, "NOT_EXECUTED", "its late answer changes nothing"); assert.equal(await decide("propose_refund"), "CW004");
+    const late = await w.rows("SELECT payload->>'answer' AS answer FROM evidence WHERE complaint_id = $1 AND source = 'late_answer'", c.id); assert.deepEqual(late, [{ answer: most ? "accepted" : "never_left" }], "but it is never lost");
   } finally { await w.close(); }
 });
 

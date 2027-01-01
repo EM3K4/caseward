@@ -8,11 +8,14 @@
 CREATE TABLE payment_providers (
   name text PRIMARY KEY,
   account text NOT NULL,
+  simulated boolean NOT NULL,
   protected_for interval,                          -- how long it treats the same key as the same request. Empty: it has no repeat protection
-  lookup boolean NOT NULL                          -- it can be asked whether it knows a key. "Not found" never proves that a request can't still arrive
+  lookup boolean NOT NULL,                         -- it can be asked whether it knows a key. "Not found" never proves that a request can't still arrive
+  -- With neither, nobody can find out what became of an interrupted request. Only a simulated provider may be like that.
+  CONSTRAINT outcome_can_be_found_out CHECK (simulated OR protected_for IS NOT NULL OR lookup)
 );
 INSERT INTO payment_providers VALUES -- one simulated provider, in the four kinds that exist
-  ('simulated', 'demo', '24 hours', true), ('simulated-keys-only', 'demo', '24 hours', false), ('simulated-lookup-only', 'demo', NULL, true), ('simulated-neither', 'demo', NULL, false);
+  ('simulated', 'demo', true, '24 hours', true), ('simulated-keys-only', 'demo', true, '24 hours', false), ('simulated-lookup-only', 'demo', true, NULL, true), ('simulated-neither', 'demo', true, NULL, false);
 CREATE TRIGGER fixed BEFORE UPDATE OR DELETE ON payment_providers FOR EACH ROW EXECUTE FUNCTION no_change();
 
 -- One row for each action, added by the database in the same transaction as the action itself.
@@ -50,6 +53,7 @@ CREATE TABLE send_permits (
   started_real timestamptz NOT NULL DEFAULT clock_timestamp(),
   outcome text CHECK (outcome IN ('accepted', 'refused', 'never_left', 'unclear')),
   detail text,
+  recorded_by uuid,                                -- the dispatcher that recorded this outcome. Not the holder: then the holder may still have news
   finished_real timestamptz,
   CHECK ((outcome IS NULL) = (finished_real IS NULL))
 );
@@ -68,6 +72,7 @@ CREATE TABLE provider_confirmations (
   told_by text NOT NULL CHECK (length(btrim(told_by)) > 0),                       -- who at the provider, or which of its records
   told_real timestamptz NOT NULL,
   statement text NOT NULL CHECK (length(btrim(statement)) > 0),
+  checked_real timestamptz,                        -- for settled_directly: when they last looked for CASEWARD's own request in the provider's records
   given_by text NOT NULL REFERENCES users,
   action_status text NOT NULL,                     -- set by the database: what the action looked like then
   evidence_id bigint REFERENCES evidence,          -- set by the database
@@ -76,6 +81,10 @@ CREATE TABLE provider_confirmations (
   handled_how text
 );
 CREATE UNIQUE INDEX one_waiting_confirmation ON provider_confirmations (action_key) WHERE handled_real IS NULL;
+
+-- What a dispatcher heard after it was replaced is kept as evidence, once for each permission. See hand_in_late.
+CREATE UNIQUE INDEX one_late_answer ON evidence ((payload->>'permit')) WHERE source = 'late_answer';
+CREATE INDEX late_answers ON evidence (complaint_id) WHERE source = 'late_answer';
 
 ALTER TABLE actions DROP CONSTRAINT actions_status_check, ADD CONSTRAINT actions_status_check CHECK (status IN ('INTENDED', 'SENDING', 'UNKNOWN', 'CONFIRMED', 'SETTLED', 'FAILED', 'CANCELLED', 'NOT_EXECUTED'));
 
@@ -94,6 +103,26 @@ CREATE FUNCTION order_closed(oid text) RETURNS text LANGUAGE sql STABLE SECURITY
   SELECT CASE WHEN 'SETTLED' = ANY (s) THEN 'settled' WHEN 'NOT_EXECUTED' = ANY (s) THEN 'not_executed' WHEN s && ARRAY['INTENDED', 'SENDING', 'UNKNOWN', 'CONFIRMED'] THEN 'under_way'
     WHEN EXISTS (SELECT 1 FROM send_permits WHERE once = 'order:' || oid AND (outcome IS DISTINCT FROM 'never_left') AND (outcome IS DISTINCT FROM 'refused' OR NOT repeat_protected)) THEN 'already_used' END
   FROM (SELECT coalesce(array_agg(status), '{}') AS s FROM actions WHERE order_id = oid AND kind <> 'courier_trace') x $$;
+
+-- A request may still have gone through, or may still go through, although nothing on record shows it. Nobody may be told otherwise.
+CREATE FUNCTION outcome_uncertain(a actions) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$ SELECT a.status IN ('SENDING', 'UNKNOWN', 'NOT_EXECUTED') AND may_have_left(a.action_key) $$;
+CREATE FUNCTION case_uncertain(cid text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
+  SELECT sees_case(cid, false) AND EXISTS (SELECT 1 FROM actions a WHERE complaint_id = cid AND kind <> 'courier_trace' AND outcome_uncertain(a)) $$;
+
+-- What a late answer changes for people, compared with what the record says now. Empty: nothing, or nothing yet.
+CREATE FUNCTION late_news(e evidence) RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
+DECLARE a actions; f provider_confirmations; how text := e.payload->>'answer'; BEGIN
+  IF e.source <> 'late_answer' THEN RETURN NULL; END IF;
+  SELECT * INTO a FROM actions WHERE action_key = e.payload->>'action';
+  SELECT * INTO f FROM provider_confirmations WHERE action_key = a.action_key AND handled_how = 'applied' ORDER BY id DESC LIMIT 1;
+  IF a.status = 'SENDING' OR (a.status = 'UNKNOWN' AND (SELECT held IS NULL FROM action_outbox WHERE action_key = a.action_key)) THEN RETURN NULL; END IF; -- the dispatcher may still settle it by itself
+  IF how IN ('refused', 'never_left') THEN
+    RETURN CASE WHEN a.status IN ('UNKNOWN', 'NOT_EXECUTED') THEN 'did_not_happen'
+      WHEN a.status IN ('CONFIRMED', 'SETTLED') AND f.finding = 'carried_out' THEN 'denied' END; END IF;
+  IF a.status IN ('CONFIRMED', 'SETTLED') THEN
+    RETURN CASE WHEN a.provider_ref = e.payload->>'ref' OR (f.finding = 'carried_out' AND (how = 'unclear' OR f.told_real >= e.at_real)) THEN NULL
+      WHEN how = 'accepted' OR f.finding = 'settled_directly' THEN 'maybe_twice' END; END IF;
+  RETURN CASE WHEN a.status = 'UNKNOWN' AND how = 'accepted' THEN 'accepted' WHEN a.status = 'NOT_EXECUTED' AND how = 'accepted' THEN 'contradicted' WHEN a.status = 'NOT_EXECUTED' THEN 'sent_late' END; END $$;
 
 -- Actions -----------------------------------------------------------------------------------
 
@@ -138,13 +167,33 @@ CREATE FUNCTION check_outbox() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
   RETURN NEW; END $$;
 CREATE FUNCTION check_permit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
   IF session_user <> 'caseward_dispatcher' THEN RAISE EXCEPTION 'only the dispatcher can hold a permission to send' USING ERRCODE = 'CW002'; END IF;
-  IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND (OLD.outcome IS NOT NULL OR to_jsonb(NEW) - ARRAY['outcome', 'detail', 'finished_real'] <> to_jsonb(OLD) - ARRAY['outcome', 'detail', 'finished_real'])) THEN RAISE EXCEPTION 'a permission to send cannot be rewritten' USING ERRCODE = 'CW004'; END IF;
+  IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND (OLD.outcome IS NOT NULL OR to_jsonb(NEW) - ARRAY['outcome', 'detail', 'recorded_by', 'finished_real'] <> to_jsonb(OLD) - ARRAY['outcome', 'detail', 'recorded_by', 'finished_real'])) THEN RAISE EXCEPTION 'a permission to send cannot be rewritten' USING ERRCODE = 'CW004'; END IF;
   RETURN NEW; END $$;
 
 -- Evidence: the provider's reports about CASEWARD's own actions come only from the dispatcher, so a worker can't invent a refund.
 CREATE FUNCTION check_source() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-  IF (NEW.source IN ('action_provider', 'courier_trace') AND session_user <> 'caseward_dispatcher') OR (NEW.source = 'provider_confirmation' AND pg_trigger_depth() < 2)
+  IF (NEW.source IN ('action_provider', 'courier_trace', 'late_answer') AND session_user <> 'caseward_dispatcher') OR (NEW.source = 'provider_confirmation' AND pg_trigger_depth() < 2)
     OR (session_user = 'caseward_worker' AND NOT (NEW.source_kind = 'simulated' AND NEW.source IN ('order_record', 'courier_scans'))) THEN RAISE EXCEPTION '% cannot come from here', NEW.source USING ERRCODE = 'CW002'; END IF;
+  RETURN NEW; END $$;
+
+-- As before, and it knows about late answers.
+CREATE OR REPLACE FUNCTION weigh_evidence() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
+DECLARE before evidence; BEGIN
+  PERFORM 1 FROM complaints WHERE id = NEW.complaint_id FOR NO KEY UPDATE;
+  IF session_user = 'caseward_web' THEN NEW.added_by := me(); END IF;
+  NEW.at_demo := demo_now();
+  IF NEW.source_kind IN ('customer', 'business') THEN NEW.material := true;
+  ELSIF NEW.source = 'action_provider' THEN NEW.material := false;       -- reports on an action CASEWARD already took
+  ELSIF NEW.source = 'late_answer' THEN NEW.material := late_news(NEW) IS NOT NULL; -- only if it changes what people should believe
+  ELSE
+    SELECT * INTO before FROM evidence WHERE complaint_id = NEW.complaint_id AND source = NEW.source AND outcome <> 'unavailable' ORDER BY id DESC LIMIT 1;
+    NEW.material := CASE WHEN NEW.outcome = 'unavailable' THEN NOT EXISTS (SELECT 1 FROM evidence WHERE complaint_id = NEW.complaint_id AND source = NEW.source)
+      ELSE before.id IS NULL OR (before.outcome, before.payload) IS DISTINCT FROM (NEW.outcome, NEW.payload) END;
+  END IF;
+  IF NEW.material THEN UPDATE complaints SET evidence_version = evidence_version + 1, next_try_real = NULL WHERE id = NEW.complaint_id RETURNING evidence_version INTO NEW.version;
+  ELSE SELECT evidence_version INTO NEW.version FROM complaints WHERE id = NEW.complaint_id; END IF;
+  IF NEW.material AND EXISTS (SELECT 1 FROM actions WHERE complaint_id = NEW.complaint_id AND kind <> 'courier_trace' AND status IN ('SENDING', 'UNKNOWN', 'CONFIRMED', 'SETTLED')) THEN
+    INSERT INTO complaint_events (complaint_id, actor, what, detail, at_demo) VALUES (NEW.complaint_id, actor(), 'evidence_after_action_sent', jsonb_build_object('evidence_version', NEW.version), demo_now()); END IF;
   RETURN NEW; END $$;
 
 -- People -------------------------------------------------------------------------------------
@@ -167,7 +216,7 @@ DECLARE c complaints; BEGIN
   RETURN NEW; END $$;
 
 CREATE FUNCTION check_confirmation() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
-DECLARE c complaints; a actions; BEGIN
+DECLARE c complaints; a actions; earlier timestamptz; BEGIN
   IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'provider_confirmations cannot be deleted' USING ERRCODE = 'CW004'; END IF;
   IF TG_OP = 'UPDATE' THEN
     IF OLD.handled_real IS NOT NULL OR to_jsonb(NEW) - ARRAY['handled_real', 'handled_how'] <> to_jsonb(OLD) - ARRAY['handled_real', 'handled_how'] THEN RAISE EXCEPTION 'provider_confirmations cannot be edited' USING ERRCODE = 'CW004'; END IF; RETURN NEW; END IF;
@@ -175,14 +224,20 @@ DECLARE c complaints; a actions; BEGIN
   SELECT * INTO c FROM complaints WHERE id = NEW.complaint_id FOR NO KEY UPDATE; SELECT * INTO a FROM actions WHERE action_key = NEW.action_key;
   IF a.action_key IS NULL OR NOT may_decide(NEW.given_by, c.business_id, 'refund') THEN RAISE EXCEPTION 'only a manager of this business can record this' USING ERRCODE = 'CW002'; END IF;
   IF c.status <> 'HUMAN_REVIEW' OR a.round <> c.round THEN RAISE EXCEPTION 'this case is not with a person' USING ERRCODE = 'CW004'; END IF;
-  IF NOT (CASE NEW.finding WHEN 'settled_directly' THEN a.status IN ('NOT_EXECUTED', 'FAILED') ELSE a.status IN ('UNKNOWN', 'CONFIRMED') END) THEN RAISE EXCEPTION 'there is nothing of that kind to settle' USING ERRCODE = 'CW004'; END IF;
+  IF NOT (CASE NEW.finding WHEN 'settled_directly' THEN a.status IN ('NOT_EXECUTED', 'FAILED') WHEN 'carried_out' THEN a.status IN ('UNKNOWN', 'CONFIRMED', 'NOT_EXECUTED') ELSE a.status IN ('UNKNOWN', 'CONFIRMED') END) THEN RAISE EXCEPTION 'there is nothing of that kind to settle' USING ERRCODE = 'CW004'; END IF;
   IF NEW.finding = 'settled_directly' AND EXISTS (SELECT 1 FROM actions WHERE order_id = a.order_id AND kind <> 'courier_trace' AND action_key <> a.action_key AND status NOT IN ('FAILED', 'CANCELLED')) THEN RAISE EXCEPTION 'another action for this order is under way' USING ERRCODE = 'CW004'; END IF;
   IF NEW.told_real > clock_timestamp() OR NEW.told_real < (SELECT max(started_real) FROM send_permits WHERE action_key = a.action_key) THEN RAISE EXCEPTION 'the provider must have said this after the request was made' USING ERRCODE = 'CW004'; END IF;
+  SELECT max(told_real) INTO earlier FROM provider_confirmations WHERE action_key = a.action_key;
+  IF NEW.finding <> 'settled_directly' AND NEW.told_real <= earlier THEN RAISE EXCEPTION 'this must be newer than what the provider said before' USING ERRCODE = 'CW004'; END IF;
+  -- Someone who pays directly while CASEWARD's own request may still go through could pay twice. An older look doesn't count.
+  IF NEW.finding = 'settled_directly' AND outcome_uncertain(a) AND (NEW.checked_real IS NULL OR NEW.checked_real > clock_timestamp()
+      OR NEW.checked_real <= greatest(earlier, (SELECT max(at_real) FROM evidence WHERE complaint_id = c.id AND source = 'late_answer' AND payload->>'action' = a.action_key))) THEN
+    RAISE EXCEPTION 'CASEWARD''s own request may still have gone through: check the provider''s records again before paying another way, and say when you checked' USING ERRCODE = 'CW004'; END IF;
   IF NEW.finding <> 'not_carried_out' AND EXISTS (SELECT 1 FROM actions WHERE provider_ref = NEW.provider_reference AND action_key <> a.action_key) THEN RAISE EXCEPTION 'that reference belongs to another action' USING ERRCODE = 'CW004'; END IF;
   IF a.status = 'CONFIRMED' AND NEW.finding = 'carried_out' AND a.provider_ref <> NEW.provider_reference THEN RAISE EXCEPTION 'the provider gave this action a different reference' USING ERRCODE = 'CW004'; END IF;
   NEW.action_status := a.status; NEW.handled_real := NULL; NEW.handled_how := NULL;
   INSERT INTO evidence (complaint_id, source, source_kind, payload, visibility) VALUES (c.id, 'provider_confirmation', 'business',
-    jsonb_build_object('finding', NEW.finding, 'ref', NEW.provider_reference, 'told_by', NEW.told_by, 'told_at', NEW.told_real, 'statement', NEW.statement), 'business_only') RETURNING id INTO NEW.evidence_id;
+    jsonb_build_object('finding', NEW.finding, 'ref', NEW.provider_reference, 'told_by', NEW.told_by, 'told_at', NEW.told_real, 'statement', NEW.statement, 'checked_at', NEW.checked_real), 'business_only') RETURNING id INTO NEW.evidence_id;
   INSERT INTO complaint_events (complaint_id, actor, what, detail, at_demo) VALUES (c.id, 'user:' || NEW.given_by, 'provider_confirmation', jsonb_build_object('finding', NEW.finding, 'action', a.action_key, 'evidence', NEW.evidence_id), demo_now());
   UPDATE action_outbox SET next_real = clock_timestamp() WHERE action_key = a.action_key;
   RETURN NEW; END $$;
@@ -204,6 +259,8 @@ WHERE (c.next_try_real IS NULL OR c.next_try_real <= now()) AND (
   OR (c.status = 'NEEDS_INFO' AND EXISTS (SELECT 1 FROM evidence WHERE complaint_id = c.id AND source_kind = 'customer' AND at_demo > c.waiting_since_demo))
   OR (c.status = 'NEEDS_INFO' AND c.waiting_since_demo + follow_up_hours(c.id, 'confirm_within_hours', 168) <= demo_now())
   OR (c.status = 'HUMAN_REVIEW' AND (EXISTS (SELECT 1 FROM human_decisions WHERE complaint_id = c.id AND handled_real IS NULL) OR EXISTS (SELECT 1 FROM action_outbox o JOIN actions a USING (action_key) WHERE a.complaint_id = c.id AND a.round = c.round AND o.news)))
+  -- Whatever the case's status: a late answer that changes something, which nobody has been told about yet
+  OR EXISTS (SELECT 1 FROM evidence e WHERE e.complaint_id = c.id AND e.source = 'late_answer' AND NOT EXISTS (SELECT 1 FROM messages WHERE complaint_id = c.id AND dedupe_key = concat('staff:late:', e.id, ':', late_news(e))) AND late_news(e) IS NOT NULL)
   OR (c.status IN ('AWAITING_CUSTOMER', 'UNCONFIRMED') AND EXISTS (SELECT 1 FROM confirmations WHERE complaint_id = c.id AND round = c.round))
   OR (c.status IN ('RESOLVED', 'DECLINED') AND EXISTS (SELECT 1 FROM confirmations WHERE complaint_id = c.id AND round = c.round AND answer = 'not_fixed'))
   OR (c.status = 'AWAITING_CUSTOMER' AND c.waiting_since_demo + follow_up_hours(c.id, 'confirm_within_hours', 168) <= demo_now())
@@ -242,7 +299,7 @@ DECLARE s record; n int := 0; BEGIN
   IF NOT EXISTS (SELECT 1 FROM payment_providers WHERE name = with_provider) THEN RAISE EXCEPTION 'nothing is known about the provider %', with_provider USING ERRCODE = 'CW004'; END IF;
   FOR s IN SELECT id, action_key FROM send_permits WHERE outcome IS NULL AND (leader_epoch <> mine OR holder <> me) ORDER BY id LOOP
     PERFORM hold_action(mine, s.action_key);
-    UPDATE send_permits SET outcome = 'unclear', detail = 'its dispatcher stopped before recording an answer', finished_real = clock_timestamp() WHERE id = s.id;
+    UPDATE send_permits SET outcome = 'unclear', detail = 'its dispatcher stopped before recording an answer', recorded_by = me, finished_real = clock_timestamp() WHERE id = s.id;
     UPDATE actions SET status = 'UNKNOWN' WHERE action_key = s.action_key AND status = 'SENDING';
     INSERT INTO action_attempts (action_key, what, result) VALUES (s.action_key, 'send', 'unclear: its dispatcher stopped before recording an answer');
     PERFORM not_settled(s.action_key, delays_ms, most); UPDATE action_outbox SET next_real = clock_timestamp() WHERE action_key = s.action_key; n := n + 1;
@@ -313,13 +370,34 @@ DECLARE s send_permits; a actions; BEGIN
   SELECT * INTO s FROM send_permits WHERE id = permit; a := hold_action(mine, s.action_key);
   IF s.leader_epoch <> mine OR s.holder <> me THEN RAISE EXCEPTION 'another dispatcher was given this permission' USING ERRCODE = 'CW003'; END IF;
   SELECT * INTO s FROM send_permits WHERE id = permit FOR UPDATE; IF s.outcome IS NOT NULL THEN RETURN; END IF; -- already recorded: the earlier reply was lost
-  UPDATE send_permits SET outcome = how, detail = left(why, 200), finished_real = clock_timestamp() WHERE id = permit;
+  UPDATE send_permits SET outcome = how, detail = left(why, 200), recorded_by = me, finished_real = clock_timestamp() WHERE id = permit;
   INSERT INTO action_attempts (action_key, what, result) VALUES (a.action_key, 'send', left(how || ': ' || why, 200));
   IF how = 'accepted' THEN PERFORM save_report(a, ref, settled, result);
   ELSIF may_have_left(a.action_key) THEN -- this one, or an earlier one of the same action
     UPDATE actions SET status = 'UNKNOWN' WHERE action_key = a.action_key; PERFORM not_settled(a.action_key, delays_ms, most);
   ELSIF how = 'refused' THEN UPDATE actions SET status = 'FAILED' WHERE action_key = a.action_key; PERFORM tell_worker(a.action_key, 'refused');
   ELSE UPDATE actions SET status = 'INTENDED' WHERE action_key = a.action_key; PERFORM not_settled(a.action_key, delays_ms, most); END IF; END $$;
+
+-- THE ONLY THING a dispatcher can do once it no longer leads: hand in what it heard about the one permission it was given. The answer is kept as evidence, once.
+-- It changes no action, permission, order or case status, so it can't make anything sendable. The worker that has the case now tells people. True: it was new.
+CREATE FUNCTION hand_in_late(mine bigint, me uuid, permit bigint, request jsonb, how text, ref text, settled boolean, why text, age_ms bigint) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp SET lock_timeout = '1s' AS $$
+DECLARE s send_permits; a actions; before jsonb; eid bigint; at timestamptz; BEGIN
+  SELECT * INTO s FROM send_permits WHERE id = permit; SELECT * INTO a FROM actions WHERE action_key = s.action_key;
+  IF s.id IS NULL OR s.leader_epoch IS DISTINCT FROM mine OR s.holder IS DISTINCT FROM me THEN RAISE EXCEPTION 'another dispatcher was given this permission' USING ERRCODE = 'CW003'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM action_outbox o WHERE o.action_key = s.action_key AND o.request = hand_in_late.request AND o.fingerprint = s.fingerprint) THEN RAISE EXCEPTION 'that permission was for another request' USING ERRCODE = 'CW002'; END IF;
+  IF how IS NULL OR how NOT IN ('accepted', 'refused', 'never_left', 'unclear') OR (how = 'accepted') <> (coalesce(btrim(ref), '') <> '') THEN RAISE EXCEPTION 'that is not an answer' USING ERRCODE = 'CW004'; END IF;
+  IF EXISTS (SELECT 1 FROM runtime_leader WHERE epoch = mine AND until_real > clock_timestamp()) THEN RAISE EXCEPTION 'this dispatcher still leads, so it must record its answer the ordinary way' USING ERRCODE = 'CW004'; END IF;
+  PERFORM 1 FROM complaints WHERE id = a.complaint_id FOR NO KEY UPDATE; -- one at a time
+  SELECT * INTO s FROM send_permits WHERE id = permit; SELECT * INTO a FROM actions WHERE action_key = s.action_key;
+  IF s.recorded_by = me THEN RETURN false; END IF; -- it was recorded while it led. Only the reply was lost
+  SELECT payload INTO before FROM evidence WHERE source = 'late_answer' AND payload->>'permit' = permit::text;
+  IF before IS NOT NULL THEN
+    IF (before->>'answer', before->>'ref') IS DISTINCT FROM (how, left(ref, 200)) THEN RAISE EXCEPTION 'this dispatcher has already given another answer' USING ERRCODE = 'CW004'; END IF; RETURN false; END IF;
+  at := clock_timestamp();
+  INSERT INTO evidence (complaint_id, source, source_kind, at_real, payload, visibility) VALUES (a.complaint_id, 'late_answer', 'simulated', at, jsonb_build_object('permit', permit::text, 'action', a.action_key, 'answer', how, 'ref', left(ref, 200), 'settled', coalesce(settled, false), 'why', left(why, 200),
+    'answered_at', greatest(s.started_real, at - make_interval(secs => greatest(age_ms, 0) / 1000.0)), 'received_at', at, 'record_said', a.status, 'record_ref', a.provider_ref), 'business_only') RETURNING id INTO eid;
+  INSERT INTO complaint_events (complaint_id, actor, what, detail, at_demo) VALUES (a.complaint_id, 'dispatcher', 'late_answer', jsonb_build_object('action', a.action_key, 'evidence', eid), demo_now());
+  RETURN true; END $$;
 
 -- What the provider said when asked. "Not found" settles nothing by itself. True: it is worth asking begin_send whether the same request may go again.
 CREATE FUNCTION record_look(mine bigint, key text, how text, ref text, settled boolean, result jsonb, why text, delays_ms int[], most int, again_ms int) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = caseward, pg_temp SET lock_timeout = '1s' AS $$
@@ -378,7 +456,7 @@ REVOKE UPDATE (status, provider_ref) ON actions FROM caseward_worker;
 REVOKE INSERT ON action_attempts FROM caseward_worker;
 GRANT SELECT ON payment_providers, action_outbox, send_permits, provider_confirmations TO caseward_worker;
 GRANT SELECT ON provider_confirmations TO caseward_web;
-GRANT INSERT (action_key, finding, provider_reference, told_by, told_real, statement, given_by) ON provider_confirmations TO caseward_web;
+GRANT INSERT (action_key, finding, provider_reference, told_by, told_real, statement, checked_real, given_by) ON provider_confirmations TO caseward_web;
 GRANT USAGE ON SEQUENCE provider_confirmations_id_seq TO caseward_web;
 DO $$ DECLARE t text; BEGIN
   FOREACH t IN ARRAY ARRAY['action_outbox', 'send_permits', 'provider_confirmations'] LOOP
@@ -387,11 +465,12 @@ DO $$ DECLARE t text; BEGIN
 CREATE POLICY web_read ON provider_confirmations FOR SELECT TO caseward_web USING (sees_case(complaint_id, true));
 CREATE POLICY web_write ON provider_confirmations FOR INSERT TO caseward_web WITH CHECK (given_by = me());
 
-REVOKE EXECUTE ON FUNCTION request_for(actions), fingerprint_of(jsonb), only_once(actions), may_have_left(text), order_closed(text), hand_over(), check_outbox(), check_permit(), check_source(), check_confirmation(), cancel_unsent(text), news_read(text, text),
+REVOKE EXECUTE ON FUNCTION request_for(actions), fingerprint_of(jsonb), only_once(actions), may_have_left(text), order_closed(text), outcome_uncertain(actions), case_uncertain(text), late_news(evidence), hand_over(), check_outbox(), check_permit(), check_source(), check_confirmation(), cancel_unsent(text), news_read(text, text),
   hold_action(bigint, text), tell_worker(text, text), not_settled(text, int[], int), dispatch_begin(bigint, uuid, text, int[], int), dispatch_work(bigint, uuid, text), claim_send(bigint, text, text), begin_send(bigint, uuid, text, int, int), save_report(actions, text, boolean, jsonb),
-  record_send(bigint, uuid, bigint, text, text, boolean, jsonb, text, int[], int), record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION order_closed(text), cancel_unsent(text), news_read(text, text) TO caseward_worker;
+  record_send(bigint, uuid, bigint, text, text, boolean, jsonb, text, int[], int), record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int), hand_in_late(bigint, uuid, bigint, jsonb, text, text, boolean, text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION order_closed(text), cancel_unsent(text), news_read(text, text), outcome_uncertain(actions), late_news(evidence) TO caseward_worker;
+GRANT EXECUTE ON FUNCTION case_uncertain(text) TO caseward_web;
 -- The dispatcher's login can run these functions and nothing else. It can't read or write a single table.
 GRANT USAGE ON SCHEMA caseward TO caseward_dispatcher;
 GRANT EXECUTE ON FUNCTION dispatch_begin(bigint, uuid, text, int[], int), dispatch_work(bigint, uuid, text), claim_send(bigint, text, text), begin_send(bigint, uuid, text, int, int), record_send(bigint, uuid, bigint, text, text, boolean, jsonb, text, int[], int),
-  record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int) TO caseward_dispatcher;
+  record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int), hand_in_late(bigint, uuid, bigint, jsonb, text, text, boolean, text, bigint) TO caseward_dispatcher;

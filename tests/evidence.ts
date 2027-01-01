@@ -74,10 +74,13 @@ export function watchWorkers(everyMs = 250) {
 
 /** The platform's own peak counts cached files, which the system drops when memory is needed. So this follows the part that can't be dropped, and says whether anything was ever ended for lack of memory. */
 export function watchMemory(everyMs = 500, at = "/sys/fs/cgroup/") {
-  const number = (text: string, name: string) => Number(new RegExp(`^${name} (\\d+)$`, "m").exec(text)?.[1] ?? NaN), mb = (n: number) => Math.round(n / 1048576); let most = 0;
-  const look = () => { try { const stat = readFileSync(`${at}memory.stat`, "utf8"); most = Math.max(most, Number(readFileSync(`${at}memory.current`, "utf8")) - number(stat, "inactive_file") - number(stat, "active_file")); } catch { /* not measurable here */ } };
+  const number = (text: string, name: string) => Number(new RegExp(`^${name} (\\d+)$`, "m").exec(text)?.[1] ?? NaN), mb = (n: number) => Math.round(n / 1048576); let most = 0, part = 0, who = "";
+  /** The programs in use at that moment, biggest first. Shared pages are counted in each, so these add up to more than the total. */
+  const programs = () => { const found: [number, string][] = []; for (const pid of readdirSync("/proc").filter((d) => /^\d+$/.test(d))) try { const size = Number(readFileSync(`/proc/${pid}/statm`, "utf8").split(" ")[1]) * 4096, words = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"); const name = words.findLast((a) => /\.(ts|mjs)$/.test(a))?.split("/").at(-1); if (name) found.push([size, name]); } catch { /* it has just ended */ } return found.sort((a, b) => b[0] - a[0]).slice(0, 6).map(([n, name]) => `${name} ${mb(n)}`).join(", "); };
+  const look = () => { try { const stat = readFileSync(`${at}memory.stat`, "utf8"); const now = Number(readFileSync(`${at}memory.current`, "utf8")) - number(stat, "inactive_file") - number(stat, "active_file"); most = Math.max(most, now); if (now > part + 4e6) { part = now; who = programs(); } } catch { /* not measurable here */ } };
   const timer = setInterval(look, everyMs); timer.unref(); look();
-  return () => { look(); try {
+  /** With "part": the peak since the last time it was asked that way. */
+  return (onlyPart = false) => { look(); if (onlyPart) { const text = `${mb(part)} MB at most in this part (${who})`; part = 0; return text; } try {
     const limit = Number(readFileSync(`${at}memory.max`, "utf8")); if (!(mb(limit) <= 1024)) return "not measurable here"; const events = readFileSync(`${at}memory.events`, "utf8");
     return `in use, without cached files: ${mb(most)} of ${mb(limit)} MB at most; with cached files: ${mb(Number(readFileSync(`${at}memory.peak`, "utf8")))} MB at most; ended for lack of memory: ${number(events, "oom_kill")} process(es)`;
   } catch { return "not measurable here"; } };
