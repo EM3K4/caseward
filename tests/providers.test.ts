@@ -93,7 +93,7 @@ describe("kinds of provider", { concurrency: parallel }, () => {
     });
     test("with its word that it didn't: no refund from CASEWARD, ever, and the business can settle it directly", async () => {
       const c = await unclear(w(), { executeAfterMs: 600_000 }); await w().run(c.id); await w().confirmWithProvider(w().web, "m1", c.key, said("not_carried_out")); await w().run(c.id); assert.deepEqual(await state(w(), c.id), ["NOT_EXECUTED", "HUMAN_REVIEW"]);
-      assert.equal(await refusedWith(w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "propose_refund", "Send it")), "CW004"); await w().confirmWithProvider(w().web, "m1", c.key, said("settled_directly", { reference: "BANK-1" })); await w().run(c.id);
+      assert.equal(await refusedWith(w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "propose_refund", "Send it")), "CW004"); await w().confirmWithProvider(w().web, "m1", c.key, said("settled_directly", { reference: "BANK-1", checkedAt: new Date() })); await w().run(c.id);
       assert.deepEqual(await state(w(), c.id), ["SETTLED", "AWAITING_CUSTOMER"]); assert.deepEqual(await w().provider.count(c.orderId), { requests: 1, refunds: 0 });
     });
   });
