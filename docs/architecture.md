@@ -29,15 +29,18 @@ CASEWARD takes a complaint that a parcel marked delivered never arrived. It inve
                   └─────▲──────────────────────────────┘
                   ┌─────┴──────┐    ┌─ Groq: AI model
    Supervisor ───>│   Worker   │───>├─ Future AGI: traces, scores
-   (start/kill)   │  (Omega)   │    ├─ SIMULATED courier
-                  └────────────┘    └─ SIMULATED refund provider
+   (start/kill)   │  (Omega)   │    └─ SIMULATED courier
+                  └────────────┘
+   Dispatcher ───────────────────────> SIMULATED refund provider
+   (with the supervisor)
 ```
 
 | Part | Job | Cannot |
 |---|---|---|
 | Web server | Pages, sign-in, saving what people submit | Create an action or read Omega's tables **[tested as database permissions]**; change a status **[design]** |
-| Worker | Runs one Omega workflow per complaint | Approve anything **[tested as database permissions]** |
-| Postgres | Single source of truth | |
+| Worker | Runs one Omega workflow per complaint | Approve anything, send a refund, or record that one happened **[tested]** |
+| Postgres | Single source of truth. Gives each permission to send | |
+| Dispatcher, in the web server's process | Sends approved actions, one permission at a time **[tested]** | Read or change a table directly, or choose what to send **[tested]** |
 | Simulated providers | Separate process, own ledger | Be shown as real integrations |
 | Supervisor, in the web server's process | Starts one worker, watches it, replaces it after it has ended **[tested]**; offers the judge's Kill control **[design]** | Read a complaint **[tested as database permissions]**; replace a worker without a trace: the case's history says one was lost **[tested]** |
 
@@ -164,23 +167,17 @@ OPEN → INVESTIGATING → AWAITING_APPROVAL → ACTION_IN_PROGRESS → FOLLOWIN
 | The old worker is still alive on the same machine, so Omega won't let go of its run | The new worker runs that stage again from the shared record **[tested]** |
 | Several workers start on a new database | Tables are created once, before workers start. Otherwise 1 of 40 failed **[tested]** |
 
-## 8. Consequential actions, exactly once
+## 8. Consequential actions
 
 Every action has a key, `complaint : round : kind : order`, that is unique in the database.
 
-`INTENDED → SENDING → CONFIRMED → SETTLED`, or `UNKNOWN`, `FAILED`, or `CANCELLED` (never sent)
+`INTENDED → SENDING → CONFIRMED → SETTLED`, or `UNKNOWN`, `FAILED`, `NOT_EXECUTED`, or `CANCELLED` (never sent)
 
-**If the worker dies after the provider acts but before we record it,** the record still says SENDING, which means "it may have happened". The next worker looks before sending:
+The worker only records that an action should happen. The dispatcher sends it, after the database has checked everything again and saved a numbered permission.
 
-| Provider says | CASEWARD does |
-|---|---|
-| Found | Records it. Never re-sends |
-| Not found twice, and the provider honours our key | Sends again with the same key |
-| Not found, and the provider ignores keys | A manager checks with the provider and decides **[tested]** |
-| Not found, and new evidence has arrived | Not sent again. A person decides **[tested]** |
-| Can't be reached | UNKNOWN, keeps checking, then a person decides |
+**If the dispatcher stops before recording an answer,** the action becomes UNKNOWN: it may have happened. Only what the provider guarantees can allow the same request again. A person's belief can't. [Reliability work](reliability.md#sending) has the rules for each kind of provider, and what they don't promise.
 
-**[tested]** One refund each at eight named kill points, and after a second kill during recovery. The critical point also passed with the real model. The control with protection off made two refunds.
+**[tested]** Killed at five named points, with a provider that protects against repeats and one that doesn't: never more than one refund. The control before this design made two.
 
 ## 9. AI model and tools
 - **Model:** Groq `openai/gpt-oss-120b`. It chose the right policy rule in 3 of 3 different cases **[tested]**. `gpt-oss-20b` is the backup; when used, that is recorded.

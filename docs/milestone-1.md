@@ -104,7 +104,7 @@ The 126 tests are 73 database rules and one setup check, 26 journeys, 20 recover
 ## Limits
 1. **No AI, pages, voice or live Future AGI.** These are later milestones.
 2. **Sending can't be recalled.** Evidence that arrives after a refund is marked for sending doesn't stop it. Managers are told, and it is in the audit trail.
-3. **The no-duplicate promise partly relies on the provider.** If a worker freezes just before sending and wakes after another has taken over, both may send. The provider's repeat protection then keeps it to one refund. For a provider without that protection, CASEWARD never sends again on a guess and a manager decides, but it can't stop a frozen worker that wakes at that moment.
+3. **The no-duplicate promise partly relied on the provider.** *(True when this was written. [Sending](reliability.md#sending) describes what replaced it.)* If a worker freezes just before sending and wakes after another has taken over, both may send. The provider's repeat protection then keeps it to one refund. For a provider without that protection, CASEWARD never sends again on a guess and a manager decides, but it can't stop a frozen worker that wakes at that moment.
 4. **Escalation stops at the business's managers.** There is nobody above them in this version, and nobody is emailed. Messages are saved on the record.
 5. **New evidence restarts the reminder clock,** because the business gets a new request. A customer who keeps adding evidence can also keep delaying a decision. There is no limit yet.
 6. **A deactivated business user loses access at once. A deactivated customer can still see their own case.**

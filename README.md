@@ -4,7 +4,7 @@ Follows a customer complaint until the promise is kept. A conversation ending do
 
 **Status: milestone 1 of 6, still open.** The shared record, complaint stages, actions and worker recovery are built and tested, for one kind of complaint: a parcel marked delivered that never arrived.
 
-**Known faults, being fixed.** A later review showed that rare timing with a simulated provider that ignores repeat requests can make two refunds, and that a stuck worker wasn't replaced automatically. Automatic replacement is now built and tested locally; the refund faults are still open. See [Reliability work](docs/reliability.md).
+**Known faults, being fixed.** A later review showed that rare timing could make two refunds if the provider ignores repeat requests, and that a stuck worker wasn't replaced automatically. Automatic replacement is done. The refund fix is built and tested locally, and not yet checked on the hosted services. See [Reliability work](docs/reliability.md).
 
 **Not built yet:** the AI agent (a fixed script stands in for it), the customer and business pages, voice, and the live Future AGI connection. All businesses, orders, couriers and refunds here are simulated.
 
@@ -29,7 +29,8 @@ To use your own test server instead, set `TEST_DATABASE_URL` to a login that can
 |---|---|
 | `src/db/schema.sql` | The shared record and the rules the database enforces, version 1 |
 | `src/db/upgrades/` | Numbered upgrades that bring an existing database up to date |
-| `src/case/` | The worker: investigation, actions, reminders, recovery |
+| `src/case/` | The worker: investigation, decisions, reminders, recovery |
+| `src/dispatch/` | The only part that can send a refund |
 | `src/run/` | The program itself: starts the worker, watches it, and replaces it |
 | `src/record/` | What signed-in people can do |
 | `src/providers/` | The simulated courier and payment provider |

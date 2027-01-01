@@ -4,25 +4,25 @@ Milestone 1 stays open until all of this is built and tested, including on the h
 
 | Stage | What it adds | State |
 |---|---|---|
-| R1 | Automatic supervision and recovery of the worker | **Open.** Built and tested locally on the branch `r1-supervisor`. Not run on the hosted services, and one acceptance item can't be met before R2 and R3 |
-| R2 and R3, together | Only a dispatcher can send refunds. Unclear outcomes stay UNKNOWN until proven | Not started |
+| R1 | Automatic supervision and recovery of the worker | **Accepted for recovery and supervision only.** On `main`, and run on the hosted services. It doesn't make sending safe |
+| R2 and R3, together | Only a dispatcher can send refunds. Unclear outcomes stay UNKNOWN until proven | **Open.** Built and tested locally on the branch `r2-r3-dispatch`. Not merged, and not run on the hosted services |
 | R4 | Tests that attack the finished system, and final checks | Not started |
 
 ## Known faults
 
-Found on 31 December by testing commit `518ca15`. All money is simulated. **None is closed yet.** "Built" means it passes local tests on the branch `r1-supervisor`; it closes when R1 does.
+Found on 31 December by testing commit `518ca15`. All money is simulated. "Built" means it passes local tests. R4 decides which are closed.
 
 | # | Fault | Fixed by |
 |---|---|---|
-| F1 | Rare timing can make two refunds, if the provider ignores repeat requests | R2 and R3 |
-| F2 | A worker that lost its case can still send a request | R2 and R3 |
-| F3 | The worker's database login can record a refund that never happened | R2 and R3 |
-| F4 | A refund can be sent while a person is handling the case | R2 and R3 |
+| F1 | Rare timing can make two refunds, if the provider ignores repeat requests | R2 and R3: built |
+| F2 | A worker that lost its case can still send a request | R2 and R3: built |
+| F3 | The worker's database login can record a refund that never happened | R2 and R3: built |
+| F4 | A refund can be sent while a person is handling the case | R2 and R3: built |
 | F5 | A stuck worker blocks its case for as long as it stays alive | R1: built |
 | F6 | A case that keeps crashing the worker never reaches a person | R1: built |
 | F7 | A worker keeps running after its parent program stops | R1: built |
 | F8 | A hung worker ignores a normal stop request | R1: built |
-| F9 | Some provider replies make Node send the same refund request twice | R2 and R3 |
+| F9 | Some provider replies make Node send the same refund request twice | R2 and R3: built |
 
 ## Supervision
 
@@ -60,9 +60,9 @@ All of them are in `src/run/limits.ts`.
 | No replacement while the old worker lives | Shown locally, on one machine. Across machines the database shuts the old one out instead |
 | A new parent puts the record in order before work starts | Shown locally |
 | A stale worker can't **create** a consequential action | Shown locally |
-| A stale worker can't **dispatch** one | **Not met.** Needs R2 and R3 |
+| A stale worker can't **dispatch** one | Not part of R1. Built in R2 and R3, below |
 | The earlier tests pass | Shown locally |
-| Memory stays within the free host's limit | Shown locally with that limit imposed. Not measured on the host |
+| Memory stays within the free host's limit | Shown locally, and on the host: 440 of 512 MB at most |
 
 ### Known limits
 
@@ -72,6 +72,56 @@ All of them are in `src/run/limits.ts`.
 - Finding leftover workers is tested on Linux only. There is untested code for macOS and Windows.
 
 Tests: `watch`, `supervisor`, `takeover` and `protection` in `tests/`. Most use shorter limits in the same order. `watch.test.ts` checks the real ones.
+
+## Sending
+
+**Where the authority to send lives:** in one database function, `begin_send`, in `src/db/upgrades/004-dispatch.sql`. It gives one numbered permission for one exact request, and saves it before anything is sent. Nothing else can give one. Only the **dispatcher** can ask, and only while its program leads.
+
+| Part | Can | Can't |
+|---|---|---|
+| Worker | Record that an approved action should happen | Send it, get a permission, hold the provider's token, or record what became of it |
+| Manager | Approve, and record what the provider told them | Make CASEWARD send again |
+| Dispatcher, in the parent | Use a permission for that one request, then record the answer | Read a table, choose an amount, or approve |
+
+**Before each permission**, in the same transaction, the database checks again: who leads, who holds the action, the stage of the case, the evidence version, the policy copy, the exact request, the approval and the approver's authority, and every earlier permission for that order.
+
+**What the record says:** `INTENDED` (ready, nothing left), `SENDING` (permission saved, so it may have left), then `CONFIRMED`, `SETTLED`, `FAILED` (clearly refused), `UNKNOWN`, `NOT_EXECUTED` (the provider told a manager that it didn't happen) or `CANCELLED` (never sent).
+
+### When the outcome is unclear
+
+A timeout, a dropped line, an unexpected answer or a crash after permission all become `UNKNOWN`. What happens next depends on what the provider guarantees:
+
+| Provider | CASEWARD does |
+|---|---|
+| Protects against repeats, and can be asked | Asks. If it has no record, sends the same request again with the same key, while the protection lasts |
+| Protects against repeats only | Sends the same request again with the same key, while the protection lasts |
+| Can only be asked | Keeps asking, and never sends again. "Not found" doesn't prove that the request can't still arrive |
+| Neither | Never sends again. A person is told at once |
+
+- Nothing is sent again while a person has the case, or after new evidence.
+- **Without repeat protection, CASEWARD makes one request for each order, ever.** The one exception is a request that its own sender saw never leave, for example because the connection was refused.
+- A manager settles an `UNKNOWN` by recording what the provider said, who said it, when, and its reference. That never lets CASEWARD send again for the order. If the refund didn't happen, the business makes it directly and records that.
+- If the provider's own record later shows the refund, that record wins.
+
+### What this doesn't promise
+
+- **Not "exactly once".** It promises at most one request without repeat protection, and repeats under one key with it. Whether one key means one refund is the provider's guarantee.
+- **One narrow gap remains.** A dispatcher frozen between its last check and its first byte can still send after it has lost the lead. It is the one request it had permission for. The database has already counted it, so no second one can follow. A test shows this.
+- If a dispatcher stops between permission and sending, nothing was sent, but CASEWARD can't know that. Without repeat protection, a person must then find out.
+- The guarantees of each provider are typed in by us. A wrong entry would make these rules wrong. Only a simulated provider exists.
+- Someone with full access to the database server can switch the rules off.
+
+### R2 and R3 acceptance
+
+Three separate results, because one can hold while another fails. R4 checks each again.
+
+| Result | What was tested | State |
+|---|---|---|
+| **Database:** only the right login, at the right time, can change what the record says about an action | Direct attempts from every login, and by hand as the owner; altered amount, policy, currency and approval; old dispatchers' late answers | Shown locally |
+| **Dispatch:** no more requests leave than allowed | Three dispatchers at once; kills at five points; an old dispatcher waking up; redirects and dropped lines; refused connections | Shown locally |
+| **Provider:** no more refunds are made than requested | Every test above counts requests and refunds in the provider's own books, which survive restarts | Shown locally, with a simulated provider |
+
+Tests: `late-sender`, `dispatch` and `providers` in `tests/`. `late-sender` is the original fault. Before the fix it ended with 2 requests and 2 refunds. Now it ends with at most 1 of each.
 
 ## Database upgrades
 
