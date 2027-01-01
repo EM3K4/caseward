@@ -38,7 +38,8 @@ test("the real program has both protections on, passes on no secrets, and won't 
   const w = await world(), p = startProgram(w); try {
     await p.active(); const [pid] = await living([(await w.one("SELECT token FROM worker_runs")).token]), read = (f: string) => readFileSync(`/proc/${pid}/${f}`, "utf8").split("\0");
     assert.ok(read("cmdline").includes("--permission")); const env = read("environ").filter(Boolean); assert.ok(!env.some((l) => l.includes("SYNTHETIC-SECRET")));
-    for (const url of [w.adminUrl, w.supervisorUrl]) assert.ok(!env.some((l) => l.includes(new URL(url).username + ":")), "only the worker's own login"); assert.ok(env.some((l) => l.includes("caseward_worker:")));
+    // Through Supabase's pooler a login is written "role.project", so compare with the real login names
+    const has = (url: string) => env.some((l) => l.includes(`//${new URL(url).username}:`)); for (const url of [w.adminUrl, w.supervisorUrl]) assert.equal(has(url), false, "only the worker's own login"); assert.equal(has(w.workerUrl), true, "the worker's own login");
     const without = startProgram(w, { flags: ["--no-warnings"] }); assert.equal(await without.exited, "1"); assert.match(without.output(), /npm start/);
   } finally { p.child.kill("SIGTERM"); await p.exited; await w.close(); }
 });
