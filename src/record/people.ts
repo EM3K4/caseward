@@ -35,7 +35,7 @@ export const confirmWithProvider = (pool: pg.Pool, user: string, actionKey: stri
 export const publishPolicy = (pool: pg.Pool, user: string, businessId: string, contents: unknown) => { const policy = checkPolicy(contents); return as(pool, user, (db) => db.query("INSERT INTO policies (business_id, contents, published_by) VALUES ($1, $2, $3)", [businessId, policy, user])); };
 export const advanceClock = (pool: pg.Pool, user: string, hours: number) => as(pool, user, (db) => db.query("UPDATE demo_clock SET ahead_by = ahead_by + make_interval(secs => $1)", [hours * 3600]));
 
-const beforePaying = "CASEWARD's own request may still go through, or may already have. Look for it in the payment provider's records before paying the customer another way, or they could be paid twice.";
+const beforePaying = "CASEWARD's own request may still go through, or may already have. Look for it in the payment provider's records before arranging it another way, or it could happen twice.";
 
 /** One case as this person may see it. A customer and a manager call the same function and get different things. */
 export const viewCase = (pool: pg.Pool, user: string, caseId: string) => as(pool, user, async (db) => {

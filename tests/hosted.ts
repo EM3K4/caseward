@@ -14,7 +14,7 @@ if (!DATABASE_URL) { console.error("DATABASE_URL is needed"); process.exit(1); }
 const root = join(import.meta.dirname, ".."), beside = join(root, "node_modules"), above = join(root, "../../node_modules");
 if (!existsSync(beside) && existsSync(above)) cpSync(above, beside, { recursive: true });
 /** The application under test. This branch only adds tests, so every application file must be the same, byte for byte, as in that commit. */
-export const application = "9ec7d87a0cef6ecd08beb69e918b58bf3cefe340";
+export const application = "9355b830cbee9fe0452b685449d63a8d2f9c9293";
 async function sameApplication() {
   const folder = join(root, ".data/application"), list = (at: string, d = ""): string[] => readdirSync(join(at, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? list(at, `${d}${e.name}/`) : [`${d}${e.name}`])).sort();
   mkdirSync(folder, { recursive: true }); const got = await fetch(`https://codeload.github.com/EM3K4/caseward/tar.gz/${application}`); if (!got.ok) throw new Error(`could not fetch the application commit: ${got.status}`);
