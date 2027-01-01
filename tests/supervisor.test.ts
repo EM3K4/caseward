@@ -4,7 +4,7 @@ import { describe, test, type TestContext } from "node:test";
 import { prepareDatabase } from "../src/db/setup.ts";
 import { loadUpgrades, upgradeFrom } from "../src/db/upgrades.ts";
 import { workerFlags } from "../src/run/supervisor.ts";
-import { alive, cannotRunHosted, moment, parallel, quick, refusedWith, startSupervisor, steps, until, world, type World } from "./helpers.ts";
+import { alive, moment, parallel, quick, refusedWith, startSupervisor, steps, until, world, type World } from "./helpers.ts";
 
 type Supervisor = ReturnType<typeof startSupervisor>;
 const using = async (o: Parameters<typeof startSupervisor>[1], check: (w: World, s: Supervisor, x: ReturnType<typeof steps>) => Promise<void>) => {
@@ -57,7 +57,7 @@ describe("a worker that fails", { concurrency: parallel }, () => {
   }));
 
   test("a case that breaks every worker reaches a person after five, and other cases carry on", async (t: TestContext) => using({ env: { WORKER_TEST_KILL_AT: "during-investigation" } }, async (w, s, x) => {
-    const waiting = await w.newCase(); await until("a person", x.isAt(waiting.id, "HUMAN_REVIEW"), 60_000);
+    const waiting = await w.newCase(); await until("a person", x.isAt(waiting.id, "HUMAN_REVIEW"), process.env.TEST_HOSTED === "1" ? 600_000 : 60_000);
     const lost = (await w.rows("SELECT detail FROM complaint_events WHERE complaint_id = $1 AND what = 'worker_lost' ORDER BY id", waiting.id)).map((e) => e.detail.failures); assert.deepEqual(lost, [1, 2, 3, 4, 5]);
     const waits = s.log.flatMap((l) => /Replacing it in (\d+) ms/.exec(l)?.[1] ?? []).map(Number); t.diagnostic(`waits before each replacement: ${waits.join(", ")} ms`); assert.ok(waits[3]! > waits[0]! * 2);
     delete s.env.WORKER_TEST_KILL_AT; const next = await w.newCase(); await until("the next case", x.isAt(next.id, "AWAITING_APPROVAL")); await neverTwo(w);
@@ -88,7 +88,7 @@ describe("stopping and versions", { concurrency: parallel }, () => {
 });
 const wrongAddressAgain = { status: "DELIVERED", address: "Rose Garden, 560043" };
 
-describe("what each login may do", { skip: cannotRunHosted }, () => {
+describe("what each login may do", () => {
   test("the supervisor's login sees no complaint, the worker's can't supervise, and only the leader may act", async () => {
     const w = await world(), { openPool } = await import("../src/db/connect.ts"), boss = openPool(w.supervisorUrl, "test"), v = loadUpgrades().length + 1;
     try {

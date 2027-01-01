@@ -6,7 +6,7 @@ import { programVersion } from "../src/db/upgrades.ts";
 import { createDispatcher, dispatchPool } from "../src/dispatch/dispatcher.ts";
 import { paymentsClient } from "../src/dispatch/payments.ts";
 import { withLimits } from "../src/run/limits.ts";
-import { cannotRunHosted, leadAndDispatch, parallel, refusedWith, startDispatcher, startProgram, steps, until, world, type Kind, type World } from "./helpers.ts";
+import { leadAndDispatch, parallel, refusedWith, slowly, startDispatcher, startProgram, steps, until, world, type Kind, type World } from "./helpers.ts";
 
 const none = { requests: 0, refunds: 0 }, once = { requests: 1, refunds: 1 };
 const ready = async (w: World) => { const c = await steps(() => w).approved(); await w.work(c.id); const a = await w.action(c.id); assert.equal(a.status, "INTENDED"); return { ...c, key: a.action_key as string }; };
@@ -49,7 +49,7 @@ describe("handing over and checking again", { concurrency: false }, () => {
     "the approval is withdrawn": { held: "new_evidence", sql: "UPDATE complaints SET evidence_version = evidence_version + 1 WHERE id = $1" },
     "the case moves on": { held: "case_moved", sql: "UPDATE complaints SET status = 'HUMAN_REVIEW' WHERE id = $1" },
   };
-  for (const [name, { held, sql, act, undo }] of Object.entries(changes)) test(`${name}: nothing is sent`, { skip: sql ? cannotRunHosted : false }, async () => {
+  for (const [name, { held, sql, act, undo }] of Object.entries(changes)) test(`${name}: nothing is sent`, async () => {
     const c = await ready(w), by = async (text: string, ...v: unknown[]) => { const db = await w.admin.connect(); try { await db.query("BEGIN"); await db.query("SET LOCAL session_replication_role = replica"); await db.query("SET LOCAL search_path = caseward"); await db.query(text, v); await db.query("COMMIT"); } finally { db.release(); } }; // past every rule, as someone with full access could
     if (act) await act(c); else await by(sql!, ...(sql!.includes("$1") ? [c.id] : []));
     try { await w.dispatch({ onlyCase: c.id }); assert.equal((await w.action(c.id)).status, "CANCELLED"); assert.equal((await outbox(w, c.key)).held, held); } finally { if (undo) await by(undo); }
@@ -75,9 +75,9 @@ describe("several senders at once", { concurrency: parallel }, () => {
   });
   test("a second dispatcher under the same lead can't say that the first one's request never left, and then send its own", async (t) => {
     const w = await world({}, undefined, "simulated-neither"), parent = openPool(w.supervisorUrl, "test", 1); try {
-      const c = await ready(w), epoch = (await parent.query("SELECT caseward.lead('test', $1, 20000) AS e", [programVersion])).rows[0].e, pools = [1, 2].map(() => dispatchPool(w.dispatcherUrl, withLimits()));
+      const c = await ready(w), epoch = (await parent.query("SELECT caseward.lead('test', $1, $2) AS e", [programVersion, slowly(20_000)])).rows[0].e, pools = [1, 2].map(() => dispatchPool(w.dispatcherUrl, withLimits()));
       let permitted = () => {}, goOn = () => {}; const holds = new Promise<void>((r) => { permitted = r; }), waits = new Promise<void>((r) => { goOn = r; });
-      const make = (pool: (typeof pools)[number], more = {}) => createDispatcher({ pool, epoch, provider: w.provider.name, payments: w.provider.payments, limits: withLimits({ send: 2_000, permit: 2_000, retry: [0] }), leading: () => true, log: () => {}, ...more });
+      const make = (pool: (typeof pools)[number], more = {}) => createDispatcher({ pool, epoch, provider: w.provider.name, payments: w.provider.payments, limits: withLimits({ send: slowly(2_000), permit: slowly(2_000), retry: [0] }), leading: () => true, log: () => {}, ...more });
       const first = make(pools[0]!, { reached: async (p: string) => { if (p === "permitted") { permitted(); await waits; } } }), second = make(pools[1]!), working = first.tick(); await holds;
       for (let i = 0; i < 3; i++) await second.tick(); goOn(); await working.catch(() => {}); await Promise.all(pools.map((p) => p.end()));
       const n = await w.provider.count(c.orderId); t.diagnostic(`requests ${n.requests}, refunds ${n.refunds}`); assert.deepEqual(n, once); assert.equal((await w.action(c.id)).status, "CONFIRMED");
@@ -85,15 +85,16 @@ describe("several senders at once", { concurrency: parallel }, () => {
   });
   test("more waiting than one round can take: everyone still gets a turn, including a new refund behind 24 older ones", async () => {
     const w = await world({}, undefined, "simulated"); try {
-      const cases: Awaited<ReturnType<typeof ready>>[] = [], limits = { settling: 0 }; while (cases.length < 24) cases.push(...await Promise.all([1, 2, 3, 4].map(() => ready(w)))); for (let i = 0; i < 2; i++) await w.dispatch({ limits }); for (const c of cases) assert.equal((await w.action(c.id)).status, "CONFIRMED");
-      const late = await ready(w); for (let i = 0; i < 2; i++) await w.dispatch({ limits }); assert.equal((await w.action(late.id)).status, "CONFIRMED"); for (const c of [...cases, late]) assert.deepEqual(await w.provider.count(c.orderId), once);
+      const cases: Awaited<ReturnType<typeof ready>>[] = [], limits = { settling: 0 }, rounds = slowly(2); // a slow server does less in each turn as leader, and the hosted test has only four worker connections, two for each case
+      while (cases.length < 24) cases.push(...await Promise.all((parallel === 1 ? [1, 2] : [1, 2, 3, 4]).map(() => ready(w)))); for (let i = 0; i < rounds; i++) await w.dispatch({ limits }); for (const c of cases) assert.equal((await w.action(c.id)).status, "CONFIRMED");
+      const late = await ready(w); for (let i = 0; i < rounds; i++) await w.dispatch({ limits }); assert.equal((await w.action(late.id)).status, "CONFIRMED"); for (const c of [...cases, late]) assert.deepEqual(await w.provider.count(c.orderId), once);
     } finally { await w.close(); }
   });
   test("even two that hold the same lead, by some mistake, can't both send", async () => {
     const w = await world({}, undefined, "simulated-neither"), parent = openPool(w.supervisorUrl, "test", 1); try {
       const cases: Awaited<ReturnType<typeof ready>>[] = []; for (let i = 0; i < 4; i++) cases.push(await ready(w));
-      const epoch = (await parent.query("SELECT caseward.lead('test', $1, 20000) AS e", [programVersion])).rows[0].e, pools = [1, 2, 3].map(() => dispatchPool(w.dispatcherUrl, withLimits()));
-      const all = pools.map((pool) => createDispatcher({ pool, epoch, provider: w.provider.name, payments: w.provider.payments, limits: withLimits({ send: 2_000, permit: 2_000, retry: [0] }), leading: () => true, log: () => {} }));
+      const epoch = (await parent.query("SELECT caseward.lead('test', $1, $2) AS e", [programVersion, slowly(20_000)])).rows[0].e, pools = [1, 2, 3].map(() => dispatchPool(w.dispatcherUrl, withLimits()));
+      const all = pools.map((pool) => createDispatcher({ pool, epoch, provider: w.provider.name, payments: w.provider.payments, limits: withLimits({ send: slowly(2_000), permit: slowly(2_000), retry: [0] }), leading: () => true, log: () => {} }));
       for (let i = 0; i < 3; i++) await Promise.all(all.map((d) => d.tick())); await Promise.all(pools.map((p) => p.end()));
       for (const c of cases) assert.ok((await w.provider.count(c.orderId)).requests <= 1, "never two"); assert.ok((await w.rows("SELECT 1 FROM send_permits")).length === 4);
     } finally { await parent.end(); await w.close(); }
@@ -124,8 +125,8 @@ describe("the dispatcher is killed", { concurrency: parallel }, () => {
 
 describe("one call is at most one request", { concurrency: false }, () => {
   let w: World; before(async () => { w = await world({}, undefined, "simulated-neither"); }); after(() => w?.close());
-  for (const [name, mode, refunds] of [["a redirect that asks to send again (307)", { answerWith: 307 }, 0], ["an answer that invites a retry (421)", { answerWith: 421 }, 0], ["a server error (503)", { down: true }, 0], ["a rate limit (429)", { answerWith: 429 }, 0], ["the line drops after the refund", { loseReply: true }, 1], ["no answer in time", { replyAfterMs: 1_500 }, 1]] as const) test(name, async () => {
-    const c = await ready(w); await w.provider.mode(mode); await w.dispatch({ onlyCase: c.id, payments: paymentsClient(w.provider.url, w.provider.token, 700) }); await w.provider.mode({ answerWith: 0, down: false, loseReply: false, replyAfterMs: 0 });
+  for (const [name, mode, refunds] of [["a redirect that asks to send again (307)", { answerWith: 307 }, 0], ["an answer that invites a retry (421)", { answerWith: 421 }, 0], ["a server error (503)", { down: true }, 0], ["a rate limit (429)", { answerWith: 429 }, 0], ["the line drops after the refund", { loseReply: true }, 1], ["no answer in time", { replyAfterMs: slowly(1_500) }, 1]] as const) test(name, async () => {
+    const c = await ready(w); await w.provider.mode(mode); await w.dispatch({ onlyCase: c.id, payments: paymentsClient(w.provider.url, w.provider.token, slowly(700)) }); await w.provider.mode({ answerWith: 0, down: false, loseReply: false, replyAfterMs: 0 });
     assert.equal((await w.action(c.id)).status, "UNKNOWN"); for (let i = 0; i < 3; i++) await w.run(c.id);
     assert.deepEqual(await w.provider.count(c.orderId), { requests: 1, refunds }); assert.equal((await w.action(c.id)).status, "UNKNOWN"); assert.equal(await w.status(c.id), "HUMAN_REVIEW");
   });

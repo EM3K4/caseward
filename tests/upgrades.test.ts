@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { codeOf, openClient } from "../src/db/connect.ts";
 import { prepareDatabase } from "../src/db/setup.ts";
 import { fingerprint, loadUpgrades, upgradeFrom } from "../src/db/upgrades.ts";
-import { cannotRunHosted, refusedWith, startWorker, steps, until, world, type World } from "./helpers.ts";
+import { refusedWith, startWorker, steps, until, world, type World } from "./helpers.ts";
 import { versionOne } from "./version-1.ts";
 
 const real = loadUpgrades(), next = (sql: string) => [...real, upgradeFrom(real.length + 2, "made-up", sql)];
@@ -53,7 +53,7 @@ const expected = (rows: Record<string, unknown[]>) => {
 const parsed = (rows: Record<string, unknown[]>) => Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.map((x) => JSON.parse(x as string))]));
 const sorted = (rows: Record<string, unknown[]>) => Object.fromEntries(Object.entries(rows).map(([t, r]) => [t, r.map((x) => JSON.stringify(Object.entries(x as object).sort())).sort()]));
 
-test("a real version 1 database with cases at every stage: every row survives, and unfinished cases finish with one refund", { skip: cannotRunHosted }, async () => {
+test("a real version 1 database with cases at every stage: every row survives, and unfinished cases finish with one refund", async () => {
   const w = await versionOne();
   try {
     const { isAt, finish, exactlyOne } = steps(() => w), c = w.saved.cases;

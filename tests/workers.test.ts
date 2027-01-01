@@ -32,7 +32,7 @@ describe("several workers", () => {
   });
 
   for (const otherMachine of [false, true]) for (const pauseAt of ["before-result-taken", "courier-read"])
-    test(`a cut-off worker is still running when another takes its case (paused at: ${pauseAt}, ${otherMachine ? "on another machine" : "same machine"})`, async () => {
+    test(`a cut-off worker is still running when another takes its case (paused at: ${pauseAt}, ${otherMachine ? "on another machine" : "same machine"})`, async (t) => {
       const c = pauseAt === "courier-read" ? await w.newCase() : await approvedByWorker();
       const old = startWorker(w, c.id, { pauseAt, otherMachine });
       await until("the old worker to pause", () => old.points().at(-1) === pauseAt);
@@ -48,5 +48,6 @@ describe("several workers", () => {
       assert.deepEqual(await count(), saved, "it could not add anything to the record");
       assert.deepEqual(await w.rows("SELECT id, record FROM omega.omega_workflow_runs WHERE record->'metadata'->>'threadId' LIKE $1 ORDER BY id", `${c.id}:%`), workflow, "or to Omega's checkpoints");
       assert.deepEqual(await w.provider.count(c.orderId), pauseAt === "courier-read" ? { requests: 0, refunds: 0 } : { requests: 1, refunds: 1 });
+      const n = await w.provider.count(c.orderId); t.diagnostic(`evidence: refund requests sent ${n.requests}, refunds executed ${n.refunds} (both counted by the provider)`);
     });
 });

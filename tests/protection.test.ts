@@ -37,8 +37,9 @@ test("the real program has both protections on, passes on no secrets, and won't 
   assert.match(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts.start, /--disable-sigusr1/); assert.ok(workerFlags.includes("--permission")); assert.ok(!workerFlags.some((f) => /allow-(fs-write|child|worker|addons)/.test(f)));
   const w = await world(), p = startProgram(w); try {
     await p.active(); const [pid] = await living([(await w.one("SELECT token FROM worker_runs")).token]), read = (f: string) => readFileSync(`/proc/${pid}/${f}`, "utf8").split("\0");
-    assert.ok(read("cmdline").includes("--permission")); const env = read("environ").filter(Boolean); assert.ok(!env.some((l) => l.includes("SYNTHETIC-SECRET")));
-    for (const url of [w.adminUrl, w.supervisorUrl]) assert.ok(!env.some((l) => l.includes(new URL(url).username + ":")), "only the worker's own login"); assert.ok(env.some((l) => l.includes("caseward_worker:")));
+    assert.ok(read("cmdline").includes("--permission")); const env = read("environ").filter(Boolean); assert.ok(!env.some((l) => l.includes("SYNTHETIC-SECRET"))); assert.ok(!env.some((l) => l.includes(w.provider.token)), "not the payment provider's token"); assert.ok(!env.some((l) => /^PROVIDER_/.test(l)));
+    // Through Supabase's pooler a login is written "role.project", so compare with the real login names
+    const has = (url: string) => env.some((l) => l.includes(`//${new URL(url).username}:`)); for (const url of [w.adminUrl, w.supervisorUrl, w.dispatcherUrl]) assert.equal(has(url), false, "only the worker's own login"); assert.equal(has(w.workerUrl), true, "the worker's own login");
     const without = startProgram(w, { flags: ["--no-warnings"] }); assert.equal(await without.exited, "1"); assert.match(without.output(), /npm start/);
   } finally { p.child.kill("SIGTERM"); await p.exited; await w.close(); }
 });

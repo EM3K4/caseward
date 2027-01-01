@@ -1,18 +1,25 @@
 // One parent taking over from another, the database going away, and records that contradict each other. Real programs and processes.
 import assert from "node:assert/strict";
 import { createServer, connect, type Socket } from "node:net";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { living } from "../src/run/leftovers.ts";
-import { alive, cannotRunHosted, moment, parallel, quick, startProgram, startSupervisor, startWorker, steps, until, world, type World } from "./helpers.ts";
+import { history, watchRecord, watchWorkers } from "./evidence.ts";
+import { alive, moment, parallel, quick, startProgram, startSupervisor, startWorker, steps, until, world, type World } from "./helpers.ts";
 
 const runs = (w: World) => w.rows("SELECT * FROM worker_runs ORDER BY id");
 const workerOf = async (w: World, run = -1) => (await living([(await runs(w)).at(run).token]))[0]!;
+const hostedOnly = process.env.TEST_HOSTED === "1"; // locally, tests run side by side and would see each other's processes
 const withWorld = async (check: (w: World, x: ReturnType<typeof steps>) => Promise<void>) => { const w = await world(); try { await check(w, steps(() => w)); } finally { await w.close(); } };
 const settled = async (w: World, x: ReturnType<typeof steps>, c: { id: string; orderId: string }) => { await until("a confirmed action", x.isAt(c.id, "FOLLOWING_UP")); await w.provider.control("settle", { orderId: c.orderId }); await until("a verified outcome", x.isAt(c.id, "AWAITING_CUSTOMER")); await x.exactlyOne(c); };
 /** A dispatcher that is waiting for the provider's reply. The refund has already happened. */
 const midRefund = async (w: World, x: ReturnType<typeof steps>, replyAfterMs: number) => {
   const c = await w.newCase(); await until("a proposal", x.isAt(c.id, "AWAITING_APPROVAL")); await w.provider.mode({ replyAfterMs }); await w.approve(c.id);
   await until("the refund to happen", async () => (await w.provider.ledger(c.orderId)).length === 1); return c;
+};
+/** Shows the evidence behind a pass: who led, who owned each case, which processes ran, and what the provider was asked. */
+const evidence = async (t: TestContext, w: World, watcher?: ReturnType<typeof watchWorkers>) => {
+  const l = await w.provider.control("ledger"); t.diagnostic(`evidence: refund requests sent ${l.requests}, refunds executed ${l.entries.length} (both counted by the provider)`);
+  for (const line of [...await history(w.admin), ...(watcher ? await watcher.lines(w.admin) : [])]) t.diagnostic(`evidence: ${line}`); return l as { requests: number; entries: unknown[] };
 };
 const noWindows = process.platform === "win32" ? "needs a way to freeze a process" : false;
 
@@ -32,7 +39,8 @@ describe("the parent dies", { concurrency: parallel }, () => {
 });
 
 describe("several parents", { concurrency: parallel }, () => {
-  test("three start together: one leads, one worker at a time, and another takes over when the leader stops", async () => withWorld(async (w, x) => {
+  test("three start together: one leads, one worker at a time, and another takes over when the leader stops", async (t) => withWorld(async (w, x) => {
+    await watchRecord(w.admin); const watcher = watchWorkers();
     const all = [1, 2, 3].map(() => startSupervisor(w)), leaders = () => all.filter((s) => s.epoch() !== undefined);
     try {
       const cases = await Promise.all([w.newCase(), w.newCase(), w.newCase()]); await until("a leader at work", () => all.some((s) => s.status().state === "ACTIVE")); assert.equal(leaders().length, 1);
@@ -40,9 +48,11 @@ describe("several parents", { concurrency: parallel }, () => {
       await until("another leader at work", () => leaders().length === 1 && leaders()[0]!.status().state === "ACTIVE"); assert.equal(all.filter((s) => s.workerPid()).length, 1);
       for (const c of cases) { await until("a proposal", x.isAt(c.id, "AWAITING_APPROVAL")); await w.approve(c.id); } await Promise.all(cases.map((c) => settled(w, x, c)));
       const r = await runs(w); assert.equal(r.length, 2); assert.ok(r[0].ended_real <= r[1].started_real); assert.ok(BigInt(r[1].leader_epoch) > BigInt(r[0].leader_epoch));
-    } finally { await Promise.all(all.map((s) => s.stop())); }
+      await evidence(t, w, hostedOnly ? watcher : undefined);
+    } finally { watcher.stop(); await Promise.all(all.map((s) => s.stop())); }
   }));
-  test("a parent and worker on another machine freeze, are replaced, and wake up: they change nothing and stop", { skip: noWindows }, async () => withWorld(async (w, x) => {
+  test("a parent and worker on another machine freeze, are replaced, and wake up: they change nothing and stop", { skip: noWindows }, async (t) => withWorld(async (w, x) => {
+    await watchRecord(w.admin); const watcher = watchWorkers();
     const old = startProgram(w); await old.active(); const c = await midRefund(w, x, 1_000), worker = await workerOf(w);
     process.kill(worker, "SIGSTOP"); old.child.kill("SIGSTOP"); const frozenAt = Date.now(); await w.provider.mode({ replyAfterMs: 0 });
     const next = startSupervisor(w, { findLeftovers: async () => [] }); // another machine can't see that process
@@ -53,7 +63,8 @@ describe("several parents", { concurrency: parallel }, () => {
       process.kill(worker, "SIGCONT"); old.child.kill("SIGCONT"); await until("the old worker to stop itself", () => !alive(worker));
       await until("the old parent to stand by", async () => (await old.health())?.work.state === "STANDBY"); assert.deepEqual(await saved(), before); assert.equal(next.status().state, "ACTIVE", "the new worker isn't disturbed");
       await settled(w, x, c); assert.equal((await runs(w)).filter((r) => !r.ended_real).length, 1);
-    } finally { await next.stop(); old.child.kill("SIGTERM"); await old.exited; }
+      await evidence(t, w, hostedOnly ? watcher : undefined);
+    } finally { watcher.stop(); await next.stop(); old.child.kill("SIGTERM"); await old.exited; }
   }));
 });
 
@@ -69,7 +80,7 @@ async function wire(target: string) {
   return { through: (url: string) => { const u = new URL(url); u.hostname = "127.0.0.1"; u.port = String((server.address() as any).port); return u.toString(); },
     set: (m: typeof mode) => { mode = m; if (m !== "silent") for (const s of pairs) s.destroy(); }, close: () => { for (const s of pairs) s.destroy(); server.close(); } };
 }
-describe("the database goes away", { concurrency: parallel, skip: cannotRunHosted }, () => {
+describe("the database goes away", { concurrency: parallel, skip: process.env.TEST_HOSTED === "1" ? "these cut a plain connection to a local database; the hosted database's encrypted connection can't pass through the test's stand-in" : false }, () => {
   for (const how of ["cut", "silent"] as const) test(`for longer than a lease (${how}): work stops, and starts again with nobody's help when it returns`, async () => withWorld(async (w, x) => {
     const line = await wire(w.supervisorUrl), s = startSupervisor({ provider: w.provider, supervisorUrl: line.through(w.supervisorUrl), dispatcherUrl: line.through(w.dispatcherUrl), workerUrl: line.through(w.workerUrl) });
     try {
@@ -88,7 +99,7 @@ describe("the database goes away", { concurrency: parallel, skip: cannotRunHoste
   }));
 });
 
-test("records left incomplete or contradicting each other are put right at the next start, with one refund each", { skip: cannotRunHosted }, async () => withWorld(async (w, x) => {
+test("records left incomplete or contradicting each other are put right at the next start, with one refund each", async () => withWorld(async (w, x) => {
   const thread = "(SELECT id FROM omega.omega_workflow_runs WHERE record->'metadata'->>'threadId' LIKE $1 || ':remedy:%')", run = "UPDATE omega.omega_workflow_runs SET", where = "WHERE record->'metadata'->>'threadId' LIKE $1 || ':remedy:%'";
   const damage: Record<string, [string, ...string[]]> = {
     "Omega's checkpoints are missing": ["before-result-taken", `DELETE FROM omega.omega_workflow_runs_checkpoints WHERE run_id IN ${thread}`],
