@@ -34,6 +34,9 @@ const when = (t: Date | string) => `${new Date(t).toISOString().slice(0, 16).rep
 /** What a manager last learned from the provider about this action. */
 const lastWord = async (db: Db, a: Action) => (await db.query<{ told_real: Date; told_by: string; provider_reference: string; finding: string }>("SELECT told_real, told_by, provider_reference, finding FROM provider_confirmations WHERE action_key = $1 AND handled_how = 'applied' ORDER BY id DESC LIMIT 1", [a.action_key])).rows[0];
 
+/** Every request made for this action is known never to have been sent. */
+const neverLeft = async (db: Db, a: Action) => (await db.query("SELECT never_sent(a) AS yes FROM actions a WHERE action_key = $1", [a.action_key])).rows[0].yes as boolean;
+
 /** An answer from a dispatcher that had been replaced is evidence only. Here the business and the customer are told what it means. The record isn't touched. */
 export const tellLateAnswers = (session: Session) => session.change(async (db, c) => {
   if (["ACTION_IN_PROGRESS", "HUMAN_REVIEW"].includes(c.status) && (await currentAction(db, c.id))?.news) return false; // first what the record says, then what a late answer adds
@@ -58,6 +61,8 @@ export const tellLateAnswers = (session: Session) => session.change(async (db, c
       maybe_twice: `We've had another report about ${what}, and it doesn't match what we told you earlier. ${nothingToDo}`,
       denied: `We've had another report about ${what}, and it doesn't match what we told you earlier. ${nothingToDo}`,
     };
+    // "Refused" is the provider's decision about a request it did get. Only "never sent" settles the customer's question
+    if (news === "did_not_happen" && await neverLeft(db, a)) customer[news] = `We now know that our earlier request for ${what} was never sent to the ${party}, so it can't go through later.${a.kind === "refund" ? " No money was sent through it." : ""} You don't need to do anything.${withThem ? ` ${business} still has to decide what happens next. Your case stays open and is waiting on them.` : ""}`;
     await say(db, c.id, "staff", key, staff[news]!);
     if (customer[news]) await say(db, c.id, "customer", key, customer[news]);
   }
@@ -94,9 +99,9 @@ export async function takeResult(session: Session): Promise<{ status: string }> 
     } else if (a.status === "FAILED" && going) {
       await toPerson(db, c, `The provider refused ${await wording(db, a)}. It turned the request down.`, "The approved step couldn't be completed.");
     } else if (a.status === "NOT_EXECUTED") {
-      const business = await businessName(db, c.id), what = await wording(db, a), f = await lastWord(db, a);
-      await say(db, c.id, "staff", `not-executed:${a.action_key}`, `${f ? `On ${when(f.told_real)}, ${f.told_by}` : `The ${partyFor(a)}`} reported no sign of ${what} at that time${f ? ` (reference ${f.provider_reference})` : ""}. CASEWARD won't send it again, and its earlier request may still go through. If you arrange it another way, check the ${partyFor(a)}'s records again before you do, or ${a.kind === "refund" ? "the customer could be paid" : "it could happen"} twice.`);
-      await say(db, c.id, "customer", `not-executed:${a.action_key}`, `${business} checked with the ${partyFor(a)}, which had no record of ${what} at that time${f ? ` (${when(f.told_real)})` : ""}. The first request may still go through, so ${business} must check again before arranging it another way. You don't need to do anything. Your case stays open and is waiting on them.`);
+      const business = await businessName(db, c.id), what = await wording(db, a), f = await lastWord(db, a), unsent = await neverLeft(db, a);
+      await say(db, c.id, "staff", `not-executed:${a.action_key}`, `${f ? `On ${when(f.told_real)}, ${f.told_by}` : `The ${partyFor(a)}`} reported no sign of ${what} at that time${f ? ` (reference ${f.provider_reference})` : ""}. ${unsent ? "That fits what we know: CASEWARD's request was never sent, and it won't send another." : "CASEWARD won't send it again, and its earlier request may still go through."} If you arrange it another way, check the ${partyFor(a)}'s records again before you do, or ${a.kind === "refund" ? "the customer could be paid" : "it could happen"} twice.`);
+      await say(db, c.id, "customer", `not-executed:${a.action_key}`, `${business} checked with the ${partyFor(a)}, which had no record of ${what} at that time${f ? ` (${when(f.told_real)})` : ""}. ${unsent ? `That fits what we know: our request was never sent, so it can't go through later. ${business} still has to decide what happens next.` : `The first request may still go through, so ${business} must check again before arranging it another way.`} You don't need to do anything. Your case stays open and is waiting on them.`);
     }
     return a;
   });

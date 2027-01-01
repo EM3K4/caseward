@@ -10,7 +10,7 @@ export const chaseBusiness = (session: Session) => session.change(async (db, c) 
     FROM business_requests r WHERE complaint_id = $1 AND closed_demo IS NULL AND next_due_demo <= demo_now()`, [c.id])).rows[0];
   if (!r) return false;
   const business = await businessName(db, c.id), first = r.escalate && !r.escalated_demo, n = r.reminders + (first ? 0 : 1);
-  const unsure = (await db.query("SELECT 1 FROM actions a WHERE complaint_id = $1 AND outcome_uncertain(a)", [c.id])).rowCount; // then nobody may say that nothing was sent
+  const unsure = (await db.query("SELECT 1 FROM actions a WHERE complaint_id = $1 AND outcome_uncertain(a) AND NOT never_sent(a)", [c.id])).rowCount; // then nobody may say that nothing was sent
   const p = (await db.query("SELECT kind FROM proposals WHERE complaint_id = $1 ORDER BY id DESC LIMIT 1", [c.id])).rows[0];
   const waited = r.hours >= 48 ? `${Math.floor(r.hours / 24)} days` : `${r.hours} hours`, need = r.reason === "approval" ? "a decision" : "a person to review it";
   await db.query(`UPDATE business_requests SET reminders = $2, escalated_demo = CASE WHEN $3 THEN demo_now() ELSE escalated_demo END,
@@ -64,7 +64,7 @@ export async function handleDecision(session: Session): Promise<boolean> {
       return false;
     }
     if (d.choice === "decline") {
-      const unsure = (await db.query("SELECT 1 FROM actions a WHERE complaint_id = $1 AND outcome_uncertain(a)", [c.id])).rowCount;
+      const unsure = (await db.query("SELECT 1 FROM actions a WHERE complaint_id = $1 AND outcome_uncertain(a) AND NOT never_sent(a)", [c.id])).rowCount;
       await moveTo(db, c.id, "DECLINED");
       await say(db, c.id, "customer", `declined:h${d.id}`, `${await businessName(db, c.id)} has reviewed your case and decided not to go ahead.${unsure ? " The first request to the payment provider may still go through, or may already have, and we can't confirm either." : ""} This does not count as resolved. If you disagree, you can tell us and we'll look again.`);
       return false;

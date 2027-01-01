@@ -5,7 +5,7 @@ Milestone 1 stays open until all of this is built and tested, including on the h
 | Stage | What it adds | State |
 |---|---|---|
 | R1 | Automatic supervision and recovery of the worker | **Accepted for recovery and supervision only.** On `main`, and run on the hosted services. It doesn't make sending safe |
-| R2 and R3, together | Only a dispatcher can send refunds. Unclear outcomes stay UNKNOWN until proven | **Open.** Built and tested locally on the branch `r2-r3-dispatch`. Not merged, and not run on the hosted services |
+| R2 and R3, together | Only a dispatcher can send refunds. Unclear outcomes stay UNKNOWN until proven | **Open.** Built on the branch `r2-r3-dispatch`, and tested locally and on the hosted services. Not merged. Final acceptance waits for R4 |
 | R4 | Tests that attack the finished system, and final checks | Not started |
 
 ## Known faults
@@ -113,6 +113,8 @@ A dispatcher can freeze with a permission in its hand, be replaced, wake up, and
 2. The answer is kept as evidence, once, with the time it was given, the time it arrived and what the record said then. What a manager recorded before stays as it was.
 3. The worker that has the case now tells the business and the customer what it means: accepted after all, two reports that disagree, or a possible double payment.
 
+If every request made for an action was never sent, by the word of the one dispatcher that held it, the customer and the business are told exactly that, and nobody says "it may still go through" any more. A refusal isn't the same thing: the provider did get that request. What may be sent doesn't change, and the business must still look again before it pays another way.
+
 **This never makes anything sendable.** The function writes one line of evidence and one line of history. It changes no refund, permission, order or case status. If the evidence changes what people should believe, decisions made without it must be made again.
 
 **While a refund may still go through, nobody is told that it didn't happen.** Messages say what the provider reported and when. `viewCase` marks the case as uncertain, and shows the business a warning before it pays another way.
@@ -121,7 +123,7 @@ A dispatcher can freeze with a permission in its hand, be replaced, wake up, and
 
 - **Not "exactly once".** It promises at most one request without repeat protection, and repeats under one key with it. Whether one key means one refund is the provider's guarantee.
 - **One narrow gap remains.** A dispatcher frozen between its last check and its first byte can still send after it has lost the lead. It is the one request it had permission for. The database has already counted it, so no second one can follow. A test shows this.
-- **If that dispatcher dies before it can hand in its answer, nobody hears it.** The case stays uncertain, and the messages say so. So a real provider that has neither repeat protection nor a way to be asked must not be connected, and the database refuses to add one.
+- **If that dispatcher dies before it can hand in its answer, nobody hears it.** The case stays uncertain, and the messages say so. So a real provider that has neither repeat protection nor a way to be asked must not be connected, and the database refuses to add one. What a provider claims isn't enough: its documented guarantees must be checked, and tried out, before it is connected.
 - If a dispatcher stops between permission and sending, nothing was sent, but CASEWARD can't know that. Without repeat protection, a person must then find out.
 - The worker still reads the order and courier records, so a misbehaving worker could write down a wrong reading. It can't invent the payment provider's answer, and a refund still needs a manager.
 - The guarantees of each provider are typed in by us. A wrong entry would make these rules wrong. Only a simulated provider exists.

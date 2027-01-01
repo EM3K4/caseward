@@ -106,8 +106,14 @@ CREATE FUNCTION order_closed(oid text) RETURNS text LANGUAGE sql STABLE SECURITY
 
 -- A request may still have gone through, or may still go through, although nothing on record shows it. Nobody may be told otherwise.
 CREATE FUNCTION outcome_uncertain(a actions) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$ SELECT a.status IN ('SENDING', 'UNKNOWN', 'NOT_EXECUTED') AND may_have_left(a.action_key) $$;
-CREATE FUNCTION case_uncertain(cid text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
-  SELECT sees_case(cid, false) AND EXISTS (SELECT 1 FROM actions a WHERE complaint_id = cid AND kind <> 'courier_trace' AND outcome_uncertain(a)) $$;
+-- Every request that might have left is accounted for: the one dispatcher that held it says that it never sent it. This only changes what people are told.
+-- It opens nothing: may_have_left, order_closed and the check before a direct payment don't look at it.
+CREATE FUNCTION never_sent(a actions) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
+  SELECT outcome_uncertain(a) AND NOT EXISTS (SELECT 1 FROM send_permits s WHERE s.action_key = a.action_key AND s.outcome IS DISTINCT FROM 'never_left'
+    AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.source = 'late_answer' AND e.payload->>'permit' = s.id::text AND e.payload->>'answer' = 'never_left')) $$;
+-- What a page may say about the case: uncertain, never_sent, or nothing.
+CREATE FUNCTION case_doubt(cid text) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
+  SELECT CASE WHEN bool_or(NOT never_sent(a)) THEN 'uncertain' WHEN count(*) > 0 THEN 'never_sent' END FROM actions a WHERE sees_case(cid, false) AND complaint_id = cid AND kind <> 'courier_trace' AND outcome_uncertain(a) $$;
 
 -- What a late answer changes for people, compared with what the record says now. Empty: nothing, or nothing yet.
 CREATE FUNCTION late_news(e evidence) RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
@@ -467,11 +473,11 @@ DO $$ DECLARE t text; BEGIN
 CREATE POLICY web_read ON provider_confirmations FOR SELECT TO caseward_web USING (sees_case(complaint_id, true));
 CREATE POLICY web_write ON provider_confirmations FOR INSERT TO caseward_web WITH CHECK (given_by = me());
 
-REVOKE EXECUTE ON FUNCTION request_for(actions), fingerprint_of(jsonb), only_once(actions), may_have_left(text), order_closed(text), outcome_uncertain(actions), case_uncertain(text), late_news(evidence), hand_over(), check_outbox(), check_permit(), check_source(), check_confirmation(), cancel_unsent(text), news_read(text, text),
+REVOKE EXECUTE ON FUNCTION request_for(actions), fingerprint_of(jsonb), only_once(actions), may_have_left(text), order_closed(text), outcome_uncertain(actions), never_sent(actions), case_doubt(text), late_news(evidence), hand_over(), check_outbox(), check_permit(), check_source(), check_confirmation(), cancel_unsent(text), news_read(text, text),
   hold_action(bigint, text), tell_worker(text, text), not_settled(text, int[], int), dispatch_begin(bigint, uuid, text, int[], int), dispatch_work(bigint, uuid, text), claim_send(bigint, text, text), begin_send(bigint, uuid, text, int, int), save_report(actions, text, boolean, jsonb),
   record_send(bigint, uuid, bigint, text, text, boolean, jsonb, text, int[], int), record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int), hand_in_late(bigint, uuid, bigint, jsonb, text, text, boolean, text, bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION order_closed(text), cancel_unsent(text), news_read(text, text), outcome_uncertain(actions), late_news(evidence) TO caseward_worker;
-GRANT EXECUTE ON FUNCTION case_uncertain(text) TO caseward_web;
+GRANT EXECUTE ON FUNCTION order_closed(text), cancel_unsent(text), news_read(text, text), outcome_uncertain(actions), never_sent(actions), late_news(evidence) TO caseward_worker;
+GRANT EXECUTE ON FUNCTION case_doubt(text) TO caseward_web;
 -- The dispatcher's login can run these functions and nothing else. It can't read or write a single table.
 GRANT USAGE ON SCHEMA caseward TO caseward_dispatcher;
 GRANT EXECUTE ON FUNCTION dispatch_begin(bigint, uuid, text, int[], int), dispatch_work(bigint, uuid, text), claim_send(bigint, text, text), begin_send(bigint, uuid, text, int, int), record_send(bigint, uuid, bigint, text, text, boolean, jsonb, text, int[], int),
