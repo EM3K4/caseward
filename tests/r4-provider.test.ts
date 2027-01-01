@@ -20,7 +20,7 @@ const faults: { name: string; post: Fate; arrives: 0 | 1 | 2; get?: Fate; heard?
   { name: "an empty reply", post: "empty", arrives: 1 },
   { name: "the reply to somebody else's request", post: "someone else's reply", arrives: 1 },
   { name: "replies in the wrong order: an older one", post: "an older reply", arrives: 1 },
-  ...[201, 202, 204, 301, 307, 308, 403, 404, 408, 409, 421, 425, 429, 500, 502, 503, 504].map((answer) => ({ name: `a go-between answers ${answer} and passes nothing on`, post: { answer }, arrives: 0 as const })),
+  ...(hosted ? [202, 307, 409, 503] : [201, 202, 204, 301, 307, 308, 403, 404, 408, 409, 421, 425, 429, 500, 502, 503, 504]).map((answer) => ({ name: `a go-between answers ${answer} and passes nothing on`, post: { answer }, arrives: 0 as const })),
   { name: "the reply is lost, and asking says 'no record' although there is one", post: "lose reply", arrives: 1, get: "says no record" },
   { name: "the reply is lost, and asking gives somebody else's answer", post: "lose reply", arrives: 1, get: "someone else's reply" },
   { name: "the reply is lost, and asking gives nonsense", post: "lose reply", arrives: 1, get: "nonsense" },

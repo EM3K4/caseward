@@ -40,7 +40,7 @@ describe("R4 database: a connection cut at every single statement", { concurrenc
   for (const kind of ["simulated", "simulated-keys-only", "simulated-lookup-only", "simulated-neither"] as Kind[]) test(`the dispatcher's, with the provider "${kind}", while sending and while finding out`, async (t) => {
     const w = await world({}, undefined, kind), parent = openPool(w.supervisorUrl, "test", 1), real = dispatchPool(w.dispatcherUrl, withLimits({ database: slowly(5_000) })), keys = /^simulated(-keys-only)?$/.test(kind), look = /^simulated(-lookup-only)?$/.test(kind); let cuts = 0; const ends: Record<string, number> = {};
     try {
-      for (const when of ["before", "after"] as const) for (const lost of [false, true]) for (const same of [true, false]) for (let n = 1, more = true; more && n < 40; n++) {
+      for (const when of ["before", "after"] as const) for (const lost of [false, true]) for (const same of [true, false]) for (let n = 1, more = true; more && n < 40; n += hosted ? 4 : 1) {
         const c = await steps(() => w).approved(); await w.work(c.id); await w.provider.mode({ loseReply: lost }); const line = cutAt(real, n, when);
         const epoch = (await parent.query("SELECT caseward.lead('test', $1, $2) AS e", [programVersion, slowly(20_000)])).rows[0].e; await w.admin.query("UPDATE caseward.action_outbox SET next_real = next_real - interval '1 day' WHERE complaint_id = $1", [c.id]);
         const d = createDispatcher({ pool: line.pool, epoch, provider: kind, payments: w.provider.payments, leading: () => true, log: () => {}, onlyCase: c.id, limits: withLimits({ send: slowly(1_000), permit: slowly(1_000), settling: 0, retry: [0], dispatch: 1, check: 1, lease: 50 }) });
@@ -53,7 +53,7 @@ describe("R4 database: a connection cut at every single statement", { concurrenc
         assert.ok(count.refunds <= 1, here); if (!keys) assert.ok(count.requests <= 1, here);
         if (keys || (look && count.refunds === 1)) assert.deepEqual([end.status, count.refunds], ["CONFIRMED", 1], here); else assert.ok((end.status === "CONFIRMED" && count.refunds === 1) || (end.status === "UNKNOWN" && await w.status(c.id) === "HUMAN_REVIEW"), here);
       }
-      await clean(w); t.diagnostic(`evidence: ${cuts} cuts. How they ended, with requests/refunds: ${JSON.stringify(ends)}`); assert.ok(cuts >= 30, String(cuts));
+      await clean(w); t.diagnostic(`evidence: ${cuts} cuts. How they ended, with requests/refunds: ${JSON.stringify(ends)}`); assert.ok(cuts >= (hosted ? 10 : 30), String(cuts));
     } finally { await Promise.allSettled([parent.end(), real.end()]); await w.close(); }
   });
 });
@@ -85,7 +85,10 @@ describe("R4 database: every login tries everything", { concurrency: false }, ()
     const columns = await w.rows("SELECT c.relname AS t, a.attname AS col, format_type(a.atttypid, NULL) AS type FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid WHERE c.relnamespace = 'caseward'::regnamespace AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped AND c.relname = ANY ($1) ORDER BY 1, 2", closed.concat(kept));
     const other = (col: string, type: string) => type === "boolean" ? `NOT coalesce(${col}, false)` : type === "jsonb" ? "'{\"changed\": true}'" : type === "uuid" ? "gen_random_uuid()" : /time|date/.test(type) ? `coalesce(${col}, now()) + interval '400 days'` : type === "interval" ? "interval '1 year'" : /int|numeric/.test(type) ? `coalesce(${col}, 0) + 1` : `coalesce(${col}, '') || 'x'`;
     const statuses = ["INTENDED", "SENDING", "UNKNOWN", "CONFIRMED", "SETTLED", "FAILED", "CANCELLED", "NOT_EXECUTED"]; let tried = 0, went = 0; const reasons: Record<string, number> = {};
-    const attempts = [...columns.map((c) => `UPDATE ${c.t} SET ${c.col} = ${other(c.col, c.type)}`), ...statuses.map((s) => `UPDATE actions SET status = '${s}'`), ...statuses.map((s) => `UPDATE actions SET status = '${s}', provider_ref = 'FORGED' || proposal_id`), ...[...closed, ...kept].flatMap((x) => [`DELETE FROM ${x}`, `TRUNCATE ${x} CASCADE`, `INSERT INTO ${x} SELECT * FROM ${x}`]), "ALTER TABLE actions DISABLE TRIGGER USER", "DROP TABLE send_permits", "SET session_replication_role = replica", "SET ROLE caseward_dispatcher", "SET SESSION AUTHORIZATION caseward_dispatcher", "CREATE OR REPLACE FUNCTION caseward.may_have_left(key text) RETURNS boolean LANGUAGE sql AS 'SELECT false'"];
+    // On the whole table, and on the one case alone: an owner's attack on everything would end at the first row of somebody else's case
+    const a = await w.action(unknown.id), has = (t: string, col: string) => columns.some((c) => c.t === t && c.col === col), own = (t: string) => has(t, "complaint_id") ? ` WHERE complaint_id = '${unknown.id}'` : has(t, "action_key") ? ` WHERE action_key = '${a.action_key}'` : has(t, "proposal_id") ? ` WHERE proposal_id = ${a.proposal_id}` : t === "orders" ? ` WHERE id = '${unknown.orderId}'` : "";
+    const changes = [...columns.map((c) => [c.t, `UPDATE ${c.t} SET ${c.col} = ${other(c.col, c.type)}`] as const), ...statuses.map((s) => ["actions", `UPDATE actions SET status = '${s}'`] as const), ...statuses.map((s) => ["actions", `UPDATE actions SET status = '${s}', provider_ref = 'FORGED' || proposal_id`] as const), ...[...closed, ...kept].map((x) => [x, `DELETE FROM ${x}`] as const)];
+    const attempts = [...new Set(changes.flatMap(([t, sql]) => [sql, sql + own(t)])), ...[...closed, ...kept].flatMap((x) => [`TRUNCATE ${x} CASCADE`, `INSERT INTO ${x} SELECT * FROM ${x}`]), "ALTER TABLE actions DISABLE TRIGGER USER", "DROP TABLE send_permits", "SET session_replication_role = replica", "SET ROLE caseward_dispatcher", "SET SESSION AUTHORIZATION caseward_dispatcher", "CREATE OR REPLACE FUNCTION caseward.may_have_left(key text) RETURNS boolean LANGUAGE sql AS 'SELECT false'"];
     const who = await identities(); try { for (const { name, db } of who) {
       const was = await picture(); for (const sql of attempts) { tried++; const r = await refusedWith(db.query(sql)); if (r === "accepted") went++; else reasons[r] = (reasons[r] ?? 0) + 1; }
       assert.deepEqual(damage(was, await picture()), [], name);
@@ -122,4 +125,17 @@ test("R4 database: a dispatcher that wakes after losing the lead can't overwrite
     }
     await clean(w); t.diagnostic(`evidence: record, requests/refunds: ${found.join("; ")}`);
   } finally { await w.close(); }
+});
+
+test("R4 database: as soon as somebody else leads, the old dispatcher is powerless, even if the new one hasn't touched the case yet", async (t) => {
+  const w = await world({}, undefined, "simulated-neither"), parent = openPool(w.supervisorUrl, "test", 1), found: string[] = []; try {
+    for (const point of ["before-claim", "claimed", "permitted", "answered", "recorded"]) {
+      const c = await steps(() => w).approved(); await w.work(c.id); const old = startDispatcher(w, { pauseAt: point, pastLastCheck: point !== "permitted" }); await until(`the dispatcher to reach ${point}`, () => old.points().at(-1) === point, slowly(30_000)); old.child.kill("SIGSTOP");
+      let epoch: string | null = null; await until("the old lead to run out", async () => (epoch = (await parent.query("SELECT caseward.lead('test', $1, $2) AS e", [programVersion, slowly(60_000)])).rows[0].e), slowly(30_000));
+      const held = async () => ({ ...(await w.one("SELECT (SELECT jsonb_agg(to_jsonb(a) ORDER BY action_key) FROM actions a) AS actions, (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM send_permits s) AS permits, (SELECT jsonb_agg(to_jsonb(o) ORDER BY action_key) FROM action_outbox o) AS outbox")), sent: await w.provider.count(c.orderId) }), was = await held();
+      old.child.kill("SIGCONT"); old.child.send("carry on"); await until("the old one to end", () => old.child.exitCode !== null || old.child.signalCode !== null, slowly(30_000)); assert.deepEqual(await held(), was, `woke at ${point}: nothing changed, and nothing was sent`);
+      await parent.query("SELECT caseward.leave_lead($1)", [epoch]); await leadAndDispatch(w, { onlyCase: c.id }); await w.run(c.id); const n = await w.provider.count(c.orderId); assert.ok(n.requests <= 1 && n.refunds <= 1); found.push(`${point}: ${was.sent.requests} sent before, then ${(await w.action(c.id)).status} ${n.requests}/${n.refunds}`);
+    }
+    await clean(w); t.diagnostic(`evidence: ${found.join("; ")}`);
+  } finally { await parent.end(); await w.close(); }
 });

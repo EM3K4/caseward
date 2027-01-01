@@ -14,7 +14,7 @@ if (!DATABASE_URL) { console.error("DATABASE_URL is needed"); process.exit(1); }
 const root = join(import.meta.dirname, ".."), beside = join(root, "node_modules"), above = join(root, "../../node_modules");
 if (!existsSync(beside) && existsSync(above)) cpSync(above, beside, { recursive: true });
 /** The application under test. This branch only adds tests, so every application file must be the same, byte for byte, as in that commit. */
-export const application = "982ad1dedba7ba7bf931d7ce7f04d5b9e41d8f4d";
+export const application = "7fc54934f751a8270b1e97b05f0b1fc34fd794fb";
 async function sameApplication() {
   const folder = join(root, ".data/application"), list = (at: string, d = ""): string[] => readdirSync(join(at, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? list(at, `${d}${e.name}/`) : [`${d}${e.name}`])).sort();
   mkdirSync(folder, { recursive: true }); const got = await fetch(`https://codeload.github.com/EM3K4/caseward/tar.gz/${application}`); if (!got.ok) throw new Error(`could not fetch the application commit: ${got.status}`);
@@ -24,19 +24,20 @@ async function sameApplication() {
   return `application commit ${application}: all ${ours.n} files identical, sha256 ${ours.print}`;
 }
 const proof = await sameApplication(); console.log(proof);
-if (process.env.CHECK_MODE === "live") { await import("./hosted-live.ts"); await new Promise(() => {}); }
+if (/^(live|load)$/.test(process.env.CHECK_MODE ?? "")) { await import("./hosted-live.ts"); await new Promise(() => {}); }
 
 // "file" or "file:part". Large files run in parts, each in its own process, so the free plan's memory is enough.
 const parts = { dispatch: ["handing over and checking again", "several senders at once", "the dispatcher is killed (before|permitted)", "the whole program is asked", "one call is at most one request"],
-  recovery: ["one refund, wherever", "owning a case", "Omega's tables|the refund happens|provider down|new evidence|the provider refuses", "a connection cut|the simulated provider keeps|database cut off|no lasting disk", "every worker connection"] } as Record<string, string[]>;
-const all = ["late-sender", "late-answer", "authority", "dispatch", "providers", "old-program", "supervisor", "takeover", "real-limits", "protection", "upgrades", "watch", "rules", "journey", "recovery", "workers", "random-kills"];
+  recovery: ["one refund, wherever", "owning a case", "Omega's tables|the refund happens|provider down|new evidence|the provider refuses", "a connection cut|the simulated provider keeps|database cut off|no lasting disk", "every worker connection"],
+  "r4-database": ["the worker's", "the dispatcher's", "every login tries", "a dispatcher that wakes|as soon as somebody"], "r4-dispatch": ["frozen at each point", "a storm of random", "whole programs"] } as Record<string, string[]>;
+const all = ["r4-database", "r4-dispatch", "r4-provider", "late-sender", "late-answer", "authority", "dispatch", "providers", "old-program", "supervisor", "takeover", "real-limits", "protection", "upgrades", "watch", "rules", "journey", "recovery", "workers", "random-kills"];
 const files = (process.env.CHECK_FILES?.split(",").filter((f) => all.includes(f)) ?? all).flatMap((f) => parts[f]?.map((p) => `${f}:${p}`) ?? [f]), lines: string[] = [proof], started = Date.now();
 /** Every test must belong to exactly one part, or it would be left out without a word. The names are read from the file. */
 for (const f of new Set(files.filter((x) => x.includes(":")).map((x) => x.split(":")[0]!))) {
   const source = readFileSync(join(root, `tests/${f}.test.ts`), "utf8").split("\n"); let group = "";
   for (const line of source) {
-    const g = /^describe\(["`](.+?)["`], /.exec(line)?.[1]; if (g) group = g;
-    const t = /^ +(?:for \(.*?\) )?test\((["`])(.+?)\1, /.exec(line)?.[2]; if (!t || t.startsWith("${half")) continue; // the two halves are named in the parts themselves
+    if (/^test\(/.test(line)) group = ""; const g = /^describe\(["`](.+?)["`], /.exec(line)?.[1]; if (g) group = g;
+    const t = /^ *(?:for \(.*?\) )?test\((["`])(.+?)\1, /.exec(line)?.[2]; if (!t || t.startsWith("${half")) continue; // the two halves are named in the parts themselves
     const n = parts[f]!.filter((p) => new RegExp(p).test(`${group} ${t}`)).length; if (n !== 1) throw new Error(`${f}: "${group} ${t}" is in ${n} parts`);
   }
 }
