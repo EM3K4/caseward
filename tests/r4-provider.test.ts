@@ -26,7 +26,7 @@ const faults: { name: string; post: Fate; arrives: 0 | 1 | 2; get?: Fate; heard?
   { name: "the reply is lost, and asking gives nonsense", post: "lose reply", arrives: 1, get: "nonsense" },
 ];
 
-describe("R4 provider: a network that loses, delays, swaps and garbles", { concurrency: parallel }, () => {
+describe("R4 provider: a network that loses, delays, swaps and garbles", { concurrency: Math.min(parallel, 2) }, () => {
   for (const kind of kinds) test(`provider "${kind}"`, async (t) => {
     const keys = /^simulated(-keys-only)?$/.test(kind), look = /^simulated(-lookup-only)?$/.test(kind), w = await world({}, undefined, kind), net = await network(w.provider.url), payments = paymentsClient(net.url, token, slowly(300)), ends: Record<string, number> = {}; net.lateMs.now = slowly(700);
     try {

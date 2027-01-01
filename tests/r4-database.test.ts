@@ -14,7 +14,7 @@ import { leadAndDispatch, parallel, refusedWith, slowly, startDispatcher, steps,
 const hosted = parallel === 1, seed = Number(process.env.R4_SEED ?? 20270101);
 const clean = async (w: World) => { const a = await audit(w); assert.deepEqual(a.wrong, []); return a; };
 
-describe("R4 database: a connection cut at every single statement", { concurrency: parallel }, () => {
+describe("R4 database: a connection cut at every single statement", { concurrency: Math.min(parallel, 2) }, () => {
   // The worker's three parts of a refund: from the approval to the intent, taking in the answer, and proving it complete
   for (const when of ["before", "after"] as const) test(`the worker's, ${when === "before" ? "before the database gets it" : "after it is done, and before the answer is heard"}`, async (t) => {
     const w = await world({}, undefined, "simulated-neither"); try {

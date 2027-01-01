@@ -15,7 +15,7 @@ const tellTruth = async (w: World, c: Case) => { const [e] = await w.provider.le
 /** Calm again: whatever is left gets finished by an undisturbed dispatcher and worker. */
 const settle = async (w: World, cases: Case[]) => { await w.provider.mode(calm); await leadAndDispatch(w); for (let i = 0; i < 2; i++) for (const c of cases) await w.run(c.id); };
 
-describe("R4 dispatch: frozen at each point, replaced, then woken past its last check", { concurrency: parallel }, () => {
+describe("R4 dispatch: frozen at each point, replaced, then woken past its last check", { concurrency: Math.min(parallel, 2) }, () => {
   for (const kind of kinds) test(`provider "${kind}"`, async (t) => {
     const w = await world({}, undefined, kind), found: string[] = []; try {
       for (const point of ["before-claim", "claimed", "permitted", "answered", "recorded"]) {
@@ -29,7 +29,7 @@ describe("R4 dispatch: frozen at each point, replaced, then woken past its last 
   });
 });
 
-describe("R4 dispatch: a storm of random disasters", { concurrency: parallel }, () => {
+describe("R4 dispatch: a storm of random disasters", { concurrency: Math.min(parallel, 2) }, () => {
   for (const [k, kind] of kinds.entries()) test(`three dispatchers, provider "${kind}"`, async (t) => {
     const w = await world({}, undefined, kind), r = random(seed + k), did: Record<string, number> = {}, note = `seed ${seed}`, points = ["before-claim", "claimed", "permitted", "answered", "recorded", "looked"]; try {
       const cases: Case[] = []; for (let i = 0; i < (hosted ? 5 : 10); i++) cases.push(await ready(w));
