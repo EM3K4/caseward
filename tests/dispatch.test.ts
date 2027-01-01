@@ -73,6 +73,16 @@ describe("several senders at once", { concurrency: parallel }, () => {
       assert.equal(all.filter((d) => d.points().includes("leading")).length, 1); for (const c of cases) assert.deepEqual(await w.provider.count(c.orderId), once); await Promise.all(all.map((d) => d.stop()));
     } finally { await w.close(); }
   });
+  test("a second dispatcher under the same lead can't say that the first one's request never left, and then send its own", async (t) => {
+    const w = await world({}, undefined, "simulated-neither"), parent = openPool(w.supervisorUrl, "test", 1); try {
+      const c = await ready(w), epoch = (await parent.query("SELECT caseward.lead('test', $1, 20000) AS e", [programVersion])).rows[0].e, pools = [1, 2].map(() => dispatchPool(w.dispatcherUrl, withLimits()));
+      let permitted = () => {}, goOn = () => {}; const holds = new Promise<void>((r) => { permitted = r; }), waits = new Promise<void>((r) => { goOn = r; });
+      const make = (pool: (typeof pools)[number], more = {}) => createDispatcher({ pool, epoch, provider: w.provider.name, payments: w.provider.payments, limits: withLimits({ send: 2_000, permit: 2_000, retry: [0] }), leading: () => true, log: () => {}, ...more });
+      const first = make(pools[0]!, { reached: async (p: string) => { if (p === "permitted") { permitted(); await waits; } } }), second = make(pools[1]!), working = first.tick(); await holds;
+      for (let i = 0; i < 3; i++) await second.tick(); goOn(); await working.catch(() => {}); await Promise.all(pools.map((p) => p.end()));
+      const n = await w.provider.count(c.orderId); t.diagnostic(`requests ${n.requests}, refunds ${n.refunds}`); assert.deepEqual(n, once); assert.equal((await w.action(c.id)).status, "CONFIRMED");
+    } finally { await parent.end(); await w.close(); }
+  });
   test("more waiting than one round can take: everyone still gets a turn, including a new refund behind 24 older ones", async () => {
     const w = await world({}, undefined, "simulated"); try {
       const cases: Awaited<ReturnType<typeof ready>>[] = [], limits = { settling: 0 }; while (cases.length < 24) cases.push(...await Promise.all([1, 2, 3, 4].map(() => ready(w)))); for (let i = 0; i < 2; i++) await w.dispatch({ limits }); for (const c of cases) assert.equal((await w.action(c.id)).status, "CONFIRMED");
