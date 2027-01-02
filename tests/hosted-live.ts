@@ -99,9 +99,9 @@ process.on("SIGTERM", async () => {
 
 /** A busy day: 24 complaints in three waves, people acting on them, a provider that stops answering, and the worker and the whole program killed on the way. */
 async function busy() {
-  const cases: Case[] = [], seen = new Map<string, string>(), asked = new Set<string>(); let working = true, acted = 0, views = 0;
+  const cases: Case[] = [], asked = new Set<string>(); let working = true, acted = 0, views = 0;
   const people_ = (async () => { while (working) { for (const c of [...cases]) try {
-    const s = await status(c); seen.set(c.orderId, s); await people.viewCase(web, acted++ % 2 ? "m1" : "cu1", c.id); views++;
+    const s = await status(c); await people.viewCase(web, acted++ % 2 ? "m1" : "cu1", c.id); views++;
     if (s === "AWAITING_APPROVAL") await approve(c); else if (s === "FOLLOWING_UP" && !asked.has(c.id)) { asked.add(c.id); await people.customerReply(web, "cu1", c.id, "Is there any news about my kettle?"); await control("settle", { orderId: c.orderId }); }
   } catch { /* it changed meanwhile: look again */ } await sleep(300); } })();
   const wave = async (from: number, name: string) => { await Promise.all(Array.from({ length: 8 }, async (_, i) => { const orderId = `LIVE-${from + i}`; await admin.query("INSERT INTO caseward.orders (id, business_id, customer_id, item, amount, currency, ship_to) VALUES ($1, 'b1', 'cu1', 'Kettle', 1499, 'INR', 'Flat 4B, Rose Court, 560034')", [orderId]); cases.push({ orderId, id: await people.openComplaint(web, "cu1", orderId, "It says delivered but I never got it") }); })); say(`${name}: ${cases.length} complaints open`); };
