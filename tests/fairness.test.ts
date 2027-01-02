@@ -20,7 +20,8 @@ describe("nobody is forgotten", { concurrency: false }, () => {
 
   test("a customer writes in one of the 24: it goes before the routine looks", async () => {
     const last = followed.at(-1)!; await w.admin.query("UPDATE caseward.complaints SET next_try_real = now() - interval '1 hour'"); await w.customerReply(w.web, "cu1", last.id, "Any news?");
-    assert.equal((await w.worker.query("SELECT id FROM caseward.attention LIMIT 1")).rows[0].id, last.id);
+    const worker = startWorker(w, undefined); try { await until("the worker to finish a case", () => /^=/m.test(worker.output())); } finally { await worker.stop(); }
+    assert.equal(/^=(\S+)/m.exec(worker.output())![1], last.id);
   });
 
   test("the dispatcher, with 24 accepted refunds to ask about: a new one is still sent", async () => {

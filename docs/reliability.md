@@ -6,7 +6,7 @@ Milestone 1 stays open until all of this is built and tested, including on the h
 |---|---|---|
 | R1 | Automatic supervision and recovery of the worker | **Accepted for recovery and supervision only.** On `main`, and run on the hosted services. It doesn't make sending safe |
 | R2 and R3, together | Only a dispatcher can send refunds. Unclear outcomes stay UNKNOWN until proven | **Open.** Built on the branch `r2-r3-dispatch`, and tested locally and on the hosted services. Not merged. Final acceptance waits for R4 |
-| R4 | Tests that attack the finished system, and final checks | **In progress**, on the branch `r4-verification`, which adds tests only. It found one fault, fixed here: a record found by asking the provider was accepted by its key alone |
+| R4 | Tests that attack the finished system, and final checks | **In progress**, on the branch `r4-verification`, which adds tests only. It found two faults, both fixed here. A record found by asking the provider was accepted by its key alone. And with more than 20 cases due at once, some were never looked at, so an approved refund could wait for ever (`tests/fairness.test.ts`). The second is still on `main` |
 
 ## Known faults
 
