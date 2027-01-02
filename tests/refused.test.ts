@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { paymentsClient, type Payments, type Sent } from "../src/dispatch/payments.ts";
 import http from "node:http";
-import { parallel, refusedWith, steps, world, type Kind, type World } from "./helpers.ts";
+import { parallel, patience, refusedWith, steps, world, type Kind, type World } from "./helpers.ts";
 
 const doubt = /may still|may already|may have gone|can't (yet )?confirm/i;
 const told = async (w: World, id: string, audience = "customer") => (await w.rows("SELECT body FROM messages WHERE complaint_id = $1 AND audience = $2 ORDER BY id", id, audience)).map((r) => r.body as string);
@@ -12,10 +12,10 @@ const withKind = (kind: Kind, tests: (w: () => World) => void) => describe(`prov
 /** While the provider is still thinking: a person gets the case, and may act. A worker in a test has no parent, so the lead steps aside for it and is then put back. */
 const meanwhile = async (w: World, id: string, act: () => Promise<unknown> = async () => {}) => {
   const lead = (sql: string) => w.admin.query(`UPDATE caseward.runtime_leader SET until_real = ${sql}`); await w.admin.query("UPDATE caseward.complaints SET failures = 99 WHERE id = $1", [id]);
-  await lead("clock_timestamp()"); try { await w.work(id); assert.equal(await w.status(id), "HUMAN_REVIEW"); await act(); } finally { await lead("clock_timestamp() + interval '10 seconds'"); }
+  await lead("clock_timestamp()"); try { await w.work(id); assert.equal(await w.status(id), "HUMAN_REVIEW"); await act(); } finally { await lead("clock_timestamp() + interval '" + 10 * patience + " seconds'"); }
 };
 /** An address that gives one fixed answer to everything, as the provider or something in front of it might. */
-const answers = (status: number, body: string) => new Promise<{ payments: Payments; close: () => void }>((done) => { const s = http.createServer((q, r) => { q.resume().on("end", () => { r.writeHead(status, { "content-type": "application/json" }); r.end(body); }); }); s.listen(0, "127.0.0.1", () => done({ payments: paymentsClient(`http://127.0.0.1:${(s.address() as { port: number }).port}`, "T", 1_000), close: () => s.close() })); });
+const answers = (status: number, body: string) => new Promise<{ payments: Payments; close: () => void }>((done) => { const s = http.createServer((q, r) => { q.resume().on("end", () => { r.writeHead(status, { "content-type": "application/json" }); r.end(body); }); }); s.listen(0, "127.0.0.1", () => done({ payments: paymentsClient(`http://127.0.0.1:${(s.address() as { port: number }).port}`, "T", 1_000 * patience), close: () => s.close() })); });
 
 describe("the provider refuses a refund", { concurrency: parallel }, () => {
   for (const kind of ["simulated", "simulated-neither"] as const) withKind(kind, (w) => {

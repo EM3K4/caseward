@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import type { Payments, Request } from "../src/dispatch/payments.ts";
-import { parallel, refusedWith, startProvider, steps, world, type Kind, type Provider, type World } from "./helpers.ts";
+import { parallel, patience, refusedWith, startProvider, steps, world, type Kind, type Provider, type World } from "./helpers.ts";
 
 /** The trial that a provider must pass before it may be connected: the same request again, many at once, and after a lost reply. Gives the refunds made in each. */
 const trial = async (p: Provider, name: string) => {
@@ -48,7 +48,7 @@ describe("repeat protection", { concurrency: parallel }, () => {
     });
     for (const [name, url] of [["simulated", "https://payments.example"], ["simulated-neither", "http://10.0.0.9:80"], [undefined, "http://127.0.0.1.payments.example"]] as const) test(`CASEWARD won't start with ${name ?? "no name"} at ${url}: a simulated provider runs on this machine`, async () => {
       const child = fork(fileURLToPath(new URL("../src/run/start.ts", import.meta.url)), { execArgv: ["--no-warnings", "--disable-sigusr1"], silent: true, env: { PATH: process.env.PATH, DATABASE_URL: w.adminUrl, PORT: "0", PROVIDER_URL: url, PROVIDER_TOKEN: "SYNTHETIC", ...(name ? { PROVIDER_NAME: name } : {}) } });
-      let said = ""; for (const s of [child.stdout!, child.stderr!]) s.on("data", (d) => { said += d; }); const late = setTimeout(() => child.kill("SIGKILL"), 4_000);
+      let said = ""; for (const s of [child.stdout!, child.stderr!]) s.on("data", (d) => { said += d; }); const late = setTimeout(() => child.kill("SIGKILL"), 4_000 * patience);
       const [code] = await once(child, "exit"); clearTimeout(late); assert.equal(code, 1, `it started: ${said}`); assert.match(said, /simulated.*this machine/i);
     });
     test("a provider that the database doesn't know gets no request at all", async () => {

@@ -16,7 +16,7 @@ import { supervise, type Setup } from "../src/run/supervisor.ts";
 import * as people from "../src/record/people.ts";
 
 // The hosted check runs these same tests on the free hosted services: one shared database, few connections, and a tenth of a processor.
-const hosted = process.env.TEST_HOSTED === "1", patience = hosted ? 8 : 1;
+const hosted = process.env.TEST_HOSTED === "1"; export const patience = hosted ? 8 : 1;
 /** Times in a test that the hosted services, much slower than a computer, must be given more of. */
 export const slowly = (ms: number) => ms * patience;
 export const moment = (ms: number) => new Promise((r) => setTimeout(r, ms * patience)); // spread to suit the speed of the machine
