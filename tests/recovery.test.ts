@@ -87,7 +87,7 @@ describe("faults outside the worker", () => {
   });
   test("the provider refuses the refund: recorded as failed, never reported as done", async () => {
     const c = await approved(); await w.provider.mode({ reject: true }); await w.run(c.id); await w.provider.mode({ reject: false });
-    assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.equal((await w.action(c.id)).status, "FAILED"); assert.ok(!(await w.toCustomer(c.id)).some((m) => /accepted it|as complete/.test(m)));
+    assert.equal(await w.status(c.id), "HUMAN_REVIEW"); assert.equal((await w.action(c.id)).status, "FAILED"); assert.doesNotMatch((await w.toCustomer(c.id)).join("\n").replace(/No refund was completed through that request/, ""), /accepted it|\bcomplete/, "that sentence is the only mention of completion");
   });
   test("database cut off for two seconds in the middle of a refund", { skip: cannotRunHosted }, async () => {
     const c = await approved(), worker = startWorker(w, c.id, { pauseAt: "before-result-taken" }), dispatcher = w.keepDispatching(), name = new URL(w.adminUrl).pathname.slice(1);
