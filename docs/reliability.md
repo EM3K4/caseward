@@ -6,7 +6,7 @@ Milestone 1 stays open until all of this is built and tested, including on the h
 |---|---|---|
 | R1 | Automatic supervision and recovery of the worker | **Accepted for recovery and supervision only.** On `main`, and run on the hosted services. It doesn't make sending safe |
 | R2 and R3, together | Only a dispatcher can send refunds. Unclear outcomes stay UNKNOWN until proven | **Open.** Built on the branch `r2-r3-dispatch`, and tested locally and on the hosted services. Not merged. Final acceptance waits for R4 |
-| R4 | Tests that attack the finished system, and final checks | Not started |
+| R4 | Tests that attack the finished system, and final checks | **In progress**, on the branch `r4-verification`, which adds tests only. It found two faults, both fixed here. A record found by asking the provider was accepted by its key alone. And with more than 20 cases due at once, some were never looked at, so an approved refund could wait for ever (`tests/fairness.test.ts`). The second is still on `main` |
 
 ## Known faults
 
@@ -103,7 +103,7 @@ A timeout, a dropped line, an unexpected answer or a crash after permission all 
 - **Without repeat protection, CASEWARD makes one request for each order, ever.** The one exception is a request that its own sender saw never leave, for example because the connection was refused.
 - A manager settles an `UNKNOWN` by recording what the provider said, who said it, when, and its reference. That never lets CASEWARD send again for the order. If the provider had no record of it, CASEWARD's own request may still go through. So the business must check the provider's records again before paying another way, and say when it checked.
 - A manager can correct that record with something newer, for example that the refund did go through after all.
-- If the provider's own record later shows the refund, that record wins.
+- If the provider's own record later shows the refund, that record wins. It must be for the same key, order, amount and kind of action. Anything else settles nothing.
 
 ### When the answer comes too late
 
@@ -122,6 +122,7 @@ If every request made for an action was never sent, by the word of the one dispa
 ### What this doesn't promise
 
 - **Not "exactly once".** It promises at most one request without repeat protection, and repeats under one key with it. Whether one key means one refund is the provider's guarantee.
+- **Something on the network may repeat a request.** CASEWARD sends one, and can't see a second. Only a provider with repeat protection still makes one refund. Being able to ask afterwards doesn't prevent this.
 - **One narrow gap remains.** A dispatcher frozen between its last check and its first byte can still send after it has lost the lead. It is the one request it had permission for. The database has already counted it, so no second one can follow. A test shows this.
 - **If that dispatcher dies before it can hand in its answer, nobody hears it.** The case stays uncertain, and the messages say so. So a real provider that has neither repeat protection nor a way to be asked must not be connected, and the database refuses to add one. What a provider claims isn't enough: its documented guarantees must be checked, and tried out, before it is connected.
 - If a dispatcher stops between permission and sending, nothing was sent, but CASEWARD can't know that. Without repeat protection, a person must then find out.
