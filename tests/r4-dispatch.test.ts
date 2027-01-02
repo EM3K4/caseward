@@ -6,6 +6,7 @@ import { audit, random } from "./audit.ts";
 import { leadAndDispatch, moment, parallel, quick, refusedWith, slowly, startDispatcher, startProgram, steps, until, world, type Kind, type World } from "./helpers.ts";
 
 const hosted = parallel === 1, kinds: Kind[] = ["simulated", "simulated-keys-only", "simulated-lookup-only", "simulated-neither"], seed = Number(process.env.R4_SEED ?? 20270101);
+const storms = 3; // at most, for each provider
 const protects = (k: Kind) => /^simulated(-keys-only)?$/.test(k), answers = (k: Kind) => /^simulated(-lookup-only)?$/.test(k);
 type Case = { id: string; orderId: string }; const calm = { loseReply: false, down: false, replyAfterMs: 0, executeAfterMs: 0, hideRecords: false };
 const ready = async (w: World) => { const c = await steps(() => w).approved(); await w.work(c.id); assert.equal((await w.action(c.id)).status, "INTENDED"); return c; };
@@ -31,9 +32,12 @@ describe("R4 dispatch: frozen at each point, replaced, then woken past its last 
 
 describe("R4 dispatch: a storm of random disasters", { concurrency: Math.min(parallel, 2) }, () => {
   for (const [k, kind] of kinds.entries()) test(`three dispatchers, provider "${kind}"`, async (t) => {
-    const w = await world({}, undefined, kind), r = random(seed + k), did: Record<string, number> = {}, note = `seed ${seed}`, points = ["before-claim", "claimed", "permitted", "answered", "recorded", "looked"]; try {
-      const cases: Case[] = []; for (let i = 0; i < (hosted ? 5 : 10); i++) cases.push(await ready(w));
-      await w.admin.query("UPDATE caseward.action_outbox SET next_real = now() + make_interval(secs => $1 * random())", [slowly(11_000) / 1000]); // they fall due one by one, all through the storm
+    const w = await world({}, undefined, kind), points = ["before-claim", "claimed", "permitted", "answered", "recorded", "looked"], everyone: Case[] = [], sent = new Map<string, number>(); let through = 0; try {
+     // A storm can be so bad that no refund gets through. It then shows too little, and another follows, with new orders and its own seed. Each storm must pass every check by itself
+     for (let storm = 1; storm <= storms; storm++) {
+      const own = seed + k + (storm - 1) * 1_000, r = random(own), did: Record<string, number> = {}, note = `storm ${storm} of at most ${storms}, seed ${own} (R4_SEED ${seed})`;
+      const cases: Case[] = []; for (let i = 0; i < (hosted ? 5 : 10); i++) cases.push(await ready(w)); everyone.push(...cases);
+      await w.admin.query("UPDATE caseward.action_outbox SET next_real = now() + make_interval(secs => $1 * random()) WHERE action_key IN (SELECT action_key FROM caseward.actions WHERE complaint_id = ANY($2))", [slowly(11_000) / 1000, cases.map((c) => c.id)]); // they fall due one by one, all through the storm
       const trouble = (m: object) => { void w.provider.mode(m).catch(() => {}); setTimeout(() => void w.provider.mode(calm).catch(() => {}), slowly(300 + r.below(700))).unref(); };
       type D = ReturnType<typeof startDispatcher>; const all: D[] = [], gone = (d: D) => d.child.exitCode !== null || d.child.signalCode !== null, frozen = new Set<D>();
       const start = () => { const roll = r.next(), d = startDispatcher(w, roll < 0.35 ? { killAt: r.pick(points) } : roll < 0.6 ? { pauseAt: r.pick(points), pastLastCheck: true } : { pastLastCheck: true }); all.push(d); return d; };
@@ -50,9 +54,14 @@ describe("R4 dispatch: a storm of random disasters", { concurrency: Math.min(par
         const [name, act] = r.pick(disasters); did[name] = (did[name] ?? 0) + 1; await act(); if (all.filter((d) => !gone(d)).length < (hosted ? 2 : 3)) start();
       }
       await disasters[2]![1](); await new Promise((x) => setTimeout(x, slowly(1_500))); for (const d of all) await d.stop(); await settle(w, cases); const a = await clean(w, note), ends: Record<string, number> = {};
-      for (const c of cases) { const n = await w.provider.count(c.orderId), key = `${(await w.action(c.id)).status} ${n.requests}/${n.refunds}`; ends[key] = (ends[key] ?? 0) + 1; if (!protects(kind)) assert.ok(n.requests <= 1, `${c.orderId}, ${note}`); }
-      t.diagnostic(`evidence: ${note}; ${all.length} dispatchers; ${Object.values(did).reduce((x, y) => x + y, 0)} disasters ${JSON.stringify(did)}; ${a.permits} permissions, ${a.requests} requests, ${a.refunds} refunds for ${a.orders} orders; record and requests/refunds: ${JSON.stringify(ends)}; refunded but shown as uncertain: ${a.uncertain}`);
-      assert.ok(a.refunds > 0, "the storm must have let something through, or it proves nothing");
+      for (const c of cases) { const n = await w.provider.count(c.orderId), key = `${(await w.action(c.id)).status} ${n.requests}/${n.refunds}`; ends[key] = (ends[key] ?? 0) + 1; through += n.refunds; if (!protects(kind)) assert.ok(n.requests <= 1, `${c.orderId}, ${note}`); }
+      for (const c of everyone) { const n = (await w.provider.count(c.orderId)).requests, before = sent.get(c.id) ?? n; if (!protects(kind)) assert.equal(n, before, `${c.orderId}, from an earlier storm, was sent again; ${note}`); sent.set(c.id, n); }
+      t.diagnostic(`evidence: ${note}; ${all.length} dispatchers; ${Object.values(did).reduce((x, y) => x + y, 0)} disasters ${JSON.stringify(did)}; ${a.permits} permissions, ${a.requests} requests, ${a.refunds} refunds for ${a.orders} orders in all storms; this storm's record and requests/refunds: ${JSON.stringify(ends)}; refunded but shown as uncertain: ${a.uncertain}${through ? "" : ". NO REFUND GOT THROUGH"}`);
+      if (through) break;
+      // Was it only bad luck? With no more disasters, a new refund must go through at once
+      const c = await ready(w); await leadAndDispatch(w, { onlyCase: c.id }); await w.run(c.id); assert.equal((await w.action(c.id)).status, "CONFIRMED", `nothing goes through even in calm weather; ${note}`); assert.deepEqual(await w.provider.count(c.orderId), { requests: 1, refunds: 1 }); await clean(w, note); everyone.push(c); sent.set(c.id, 1);
+     }
+     assert.ok(through > 0, `none of ${storms} storms let a refund through, so they prove nothing`);
     } finally { await w.close(); }
   });
 });
