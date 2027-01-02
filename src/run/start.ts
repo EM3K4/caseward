@@ -15,6 +15,8 @@ import { supervise } from "./supervisor.ts";
 if (!process.execArgv.includes("--disable-sigusr1")) { console.error("Start CASEWARD with: npm start"); process.exit(1); }
 
 const { DATABASE_URL, DATABASE_CA, PROVIDER_URL, PROVIDER_TOKEN, PROVIDER_NAME = "simulated", PORT = "3000", HOST = "127.0.0.1", PATH, CASEWARD_LIMITS, WORKER_POLL_MS } = process.env;
+// A real provider must be entered in the database, which insists on repeat protection. It can't come in under a simulated one's name.
+if (PROVIDER_URL && /^simulated(-|$)/.test(PROVIDER_NAME) && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(PROVIDER_URL).hostname)) { console.error("PROVIDER_URL leads to another computer, but PROVIDER_NAME says that the provider is simulated. A simulated provider runs on this machine"); process.exit(1); }
 let supervisor: ReturnType<typeof supervise> | undefined, stopping = false, closeDb = async () => {};
 
 // Says only whether this process can serve. A waiting complaint or a worker being replaced is not a reason to restart the service.

@@ -37,6 +37,7 @@ export const advanceClock = (pool: pg.Pool, user: string, hours: number) => as(p
 
 const beforePaying = "CASEWARD's own request may still go through, or may already have. Look for it in the payment provider's records before arranging it another way, or it could happen twice.";
 const beforePayingUnsent = "CASEWARD's own request was never sent, and it won't send another for this order. Before arranging it another way, look in the payment provider's records and say when you looked.";
+const beforePayingRefused = "The payment provider refused CASEWARD's own request, and it won't send another for this order. Before arranging it another way, look in the payment provider's records and say when you looked.";
 
 /** One case as this person may see it. A customer and a manager call the same function and get different things. */
 export const viewCase = (pool: pg.Pool, user: string, caseId: string) => as(pool, user, async (db) => {
@@ -50,7 +51,7 @@ export const viewCase = (pool: pg.Pool, user: string, caseId: string) => as(pool
     seenByBusiness: (await all("SELECT at_real FROM acknowledgements WHERE complaint_id = $1")).length > 0,
     /** Nobody can yet say whether the refund or replacement happened. A page must never show it as not done. */
     outcomeUncertain: doubt === "uncertain",
-    beforePaying: !doubt || !business_side ? null : doubt === "uncertain" ? beforePaying : beforePayingUnsent,
+    beforePaying: !doubt || !business_side ? null : ({ uncertain: beforePaying, refused: beforePayingRefused, never_sent: beforePayingUnsent } as Record<string, string>)[doubt],
     messages: await all("SELECT audience, body FROM messages WHERE complaint_id = $1 ORDER BY id"),
     evidence: await all("SELECT source, source_kind, outcome, payload, visibility FROM evidence WHERE complaint_id = $1 ORDER BY id"),
     promises: await all("SELECT promise, owner, due_demo, status FROM commitments WHERE complaint_id = $1 ORDER BY id"),

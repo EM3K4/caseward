@@ -47,7 +47,8 @@ describe("a worker that fails", { concurrency: parallel }, () => {
   }));
 
   test("a slow start within the limit is left alone, though it is silent for longer than a working worker may be", async () => using({ flags: [...workerFlags, ...slowly(quick.silence! * 1.5)] }, async (w, s) => {
-    await s.active(); const [run] = await runs(w); assert.ok(run.first_heartbeat_real - run.started_real > quick.silence! * 1.5); assert.equal((await runs(w)).length, 1); assert.equal(run.progress_real, null, "starting isn't progress");
+    await s.active(); await until("its first heartbeat on record", async () => (await runs(w))[0].first_heartbeat_real); // the parent hears it directly, so it may know before the database does
+    const [run] = await runs(w); assert.ok(run.first_heartbeat_real - run.started_real > quick.silence! * 1.5); assert.equal((await runs(w)).length, 1); assert.equal(run.progress_real, null, "starting isn't progress");
   }));
 
   test("a start over the limit is ended, and each new attempt has the same limit, not more", async () => using({ limits: { ...quick, startup: 1_500, restart: [50] }, flags: [...workerFlags, ...slowly(60_000)] }, async (w, s) => {
