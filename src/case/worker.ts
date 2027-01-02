@@ -55,8 +55,8 @@ if (WORKER_RUN) {
 }
 if (WORKER_TEST_LOG) writeSync(1, "@started\n");
 
-// Cases with news first, then those that have waited longest. Without an order, the same 20 could come round for ever and the rest be forgotten.
-const queue = "SELECT id FROM caseward.attention JOIN caseward.complaints c USING (id) WHERE $1::text IS NULL OR id = $1 ORDER BY c.next_try_real NULLS FIRST, c.waiting_since_demo LIMIT 20";
+// Cases with news first, then those that have waited longest. Every case that is due, once per round: with a limit, cases that keep getting news would push the rest out for ever.
+const queue = "SELECT id FROM caseward.attention JOIN caseward.complaints c USING (id) WHERE $1::text IS NULL OR id = $1 ORDER BY c.next_try_real NULLS FIRST, c.waiting_since_demo";
 while (!stopping) {
   try {
     const { rows } = await during("reading the list of cases", limits.queue, () => pool.query(queue, [WORKER_ONLY_CASE ?? null]));
