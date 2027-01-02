@@ -110,8 +110,27 @@ describe("an answer that arrives too late", { concurrency: parallel }, () => {
       const c = await replaced(w(), answering(w(), unsent)); await notCarriedOut(w(), c); await w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "decline", "We won't refund this"); await w().run(c.id); await c.old.wake(); await w().run(c.id);
       assert.equal(await w().status(c.id), "DECLINED"); const customer = await last(w(), c.id, "customer"); assert.match(customer, neverSent); assert.doesNotMatch(customer, /stays open|waiting on/); assert.deepEqual(await w().provider.count(c.orderId), none);
     });
-    test("the provider refused it: that isn't the same as never sent, so nobody says so", async () => {
-      const c = await replaced(w(), answering(w(), { how: "refused", why: "answered 422" })); await notCarriedOut(w(), c); await c.old.wake(); await w().run(c.id); assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), neverSent); assert.match(await last(w(), c.id), /refused it/);
+    // The provider's own clear no. It settles the customer's question too, but it isn't the same as never sent
+    const no: Sent = { how: "refused", why: "answered 422" };
+    for (const settledFirst of [false, true]) test(`the provider refused it, ${settledFirst ? "after a manager recorded that it didn't happen" : "while nobody knows the outcome"}: the customer is told, once, and nothing may be sent`, async () => {
+      const c = await replaced(w(), answering(w(), no)); if (settledFirst) await notCarriedOut(w(), c); const before = await standing(w(), c), view = async (who: string) => (await w().viewCase(w().web, who, c.id))!; assert.doesNotMatch((await told(w(), c.id, "customer")).join("\n"), /refused/, "not before we know");
+      await c.old.wake(); await w().run(c.id); await w().run(c.id); assert.deepEqual(await standing(w(), c), before, "nothing but the evidence has changed");
+      const about = (await told(w(), c.id, "customer")).filter((m) => /refused/.test(m)); assert.equal(about.length, 1, "told once"); assert.equal(about[0], await last(w(), c.id, "customer"));
+      for (const words of [/payment provider refused our earlier request for a refund of INR 1,499/, /No refund was completed through that request/, /don't need to send another request/, /stays open and is waiting on them/]) assert.match(about[0]!, words); assert.doesNotMatch(about[0]!, stillMay); assert.match(await last(w(), c.id), /refused it/);
+      assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), neverSent, "refused isn't the same as never sent");
+      for (const who of ["m1", "cu1"]) assert.equal((await view(who)).outcomeUncertain, false, who); assert.equal((await view("cu1")).beforePaying, null);
+      assert.match((await view("m1")).beforePaying, /refused.*provider's records/); assert.doesNotMatch((await view("m1")).beforePaying, stillMay); if (settledFirst) assert.equal(await refusedWith(w().confirmWithProvider(w().web, "m1", c.key, said("settled_directly", { reference: `BANK-${c.id}` }))), "CW004");
+      await stillClosed(w(), c, none);
+    });
+    test("the provider refused it, and the manager records the provider's word after that, gets reminders and declines: the doubt doesn't come back", async () => {
+      const c = await replaced(w(), answering(w(), no)); await c.old.wake(); await w().run(c.id); const before = { staff: (await told(w(), c.id)).length, customer: (await told(w(), c.id, "customer")).length }; await notCarriedOut(w(), c);
+      for (const who of ["staff", "customer"] as const) { const since = (await told(w(), c.id, who)).slice(before[who]); assert.equal(since.length, 1, who); assert.match(since[0]!, /refused/); assert.doesNotMatch(since[0]!, stillMay); }
+      for (let i = 0; i < 2; i++) { await w().advanceClock(w().web, "j", 80); await w().run(c.id); } await w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "decline", "We won't refund this"); await w().run(c.id); assert.equal(await w().status(c.id), "DECLINED");
+      assert.doesNotMatch((await told(w(), c.id, "customer")).slice(before.customer).join("\n"), stillMay); assert.deepEqual(await w().provider.count(c.orderId), none);
+    });
+    test("the late answer was unclear: the customer is never told that it was refused, and the doubt stays", async () => {
+      const c = await replaced(w(), answering(w(), { how: "unclear", why: "answered 403" })); await notCarriedOut(w(), c); await c.old.wake(); await w().run(c.id);
+      assert.doesNotMatch((await told(w(), c.id)).concat(await told(w(), c.id, "customer")).join("\n"), /refused/); assert.equal((await w().viewCase(w().web, "cu1", c.id))!.outcomeUncertain, true); await stillClosed(w(), c, none);
     });
     test("the business has already paid directly: it is warned that the customer may have been paid twice", async () => {
       const c = await replaced(w()); await notCarriedOut(w(), c); await w().confirmWithProvider(w().web, "m1", c.key, said("settled_directly", { reference: "BANK-1", checkedAt: new Date() })); await w().run(c.id); await w().answerOutcome(w().web, "cu1", c.id, "fixed"); await w().run(c.id); assert.equal(await w().status(c.id), "RESOLVED");
@@ -194,9 +213,13 @@ describe("an answer that arrives too late", { concurrency: parallel }, () => {
         }
       } finally { await db.end(); }
     });
-    test("a real provider without repeat protection and lookup can't be added", async () => {
-      const add = (name: string, simulated: boolean, kept: string | null, lookup: boolean) => refusedWith(w().admin.query("INSERT INTO caseward.payment_providers (name, account, simulated, protected_for, lookup) VALUES ($1, 'x', $2, $3::interval, $4)", [name, simulated, kept, lookup]));
-      assert.equal(await add("real-neither", false, null, false), "23514"); assert.equal(await add("real-both", false, "24 hours", true), "accepted");
+    test("a real provider must protect against repeats: lookup alone isn't enough, because it finds a second refund only after the money has moved", async () => {
+      const tried = "Sandbox, 2 January: the same key twice, 8 times at once, and after a lost reply. One refund each time";
+      const add = (name: string, kept: string | null, lookup: boolean, tested: string | null = tried) => refusedWith(w().admin.query("INSERT INTO caseward.payment_providers (name, account, simulated, protected_for, lookup, repeats_tried) VALUES ($1, 'x', false, $2::interval, $3, $4)", [name, kept, lookup, tested]));
+      for (const [name, kept, lookup] of [["neither", null, false], ["lookup-only", null, true], ["no-time", "0 seconds", true], ["less-than-none", "-1 hour", true]] as const) assert.equal(await add(`real-${name}`, kept, lookup), "23514", name);
+      for (const tested of [null, "", "   "]) assert.equal(await add("real-claimed", "24 hours", true, tested), "23514", "a claim isn't enough: someone must have tried it, and written down how");
+      assert.equal(await add("real-both", "24 hours", true), "accepted"); assert.equal(await add("real-keys-only", "24 hours", false), "accepted", "lookup is strongly preferred, not required");
+      for (const sql of ["UPDATE caseward.payment_providers SET protected_for = NULL WHERE name = 'real-both'", "DELETE FROM caseward.payment_providers WHERE name = 'real-both'"]) assert.equal(await refusedWith(w().admin.query(sql)), "CW004", "nor weakened afterwards");
     });
   });
 
