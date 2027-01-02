@@ -9,6 +9,11 @@ import { parallel, refusedWith, steps, world, type Kind, type World } from "./he
 const doubt = /may still|may already|may have gone|can't (yet )?confirm/i;
 const told = async (w: World, id: string, audience = "customer") => (await w.rows("SELECT body FROM messages WHERE complaint_id = $1 AND audience = $2 ORDER BY id", id, audience)).map((r) => r.body as string);
 const withKind = (kind: Kind, tests: (w: () => World) => void) => describe(`provider "${kind}"`, { concurrency: false }, () => { let w: World; before(async () => { w = await world({}, undefined, kind); }); after(() => w?.close()); tests(() => w); });
+/** While the provider is still thinking: a person gets the case, and may act. A worker in a test has no parent, so the lead steps aside for it and is then put back. */
+const meanwhile = async (w: World, id: string, act: () => Promise<unknown> = async () => {}) => {
+  const lead = (sql: string) => w.admin.query(`UPDATE caseward.runtime_leader SET until_real = ${sql}`); await w.admin.query("UPDATE caseward.complaints SET failures = 99 WHERE id = $1", [id]);
+  await lead("clock_timestamp()"); try { await w.work(id); assert.equal(await w.status(id), "HUMAN_REVIEW"); await act(); } finally { await lead("clock_timestamp() + interval '10 seconds'"); }
+};
 /** An address that gives one fixed answer to everything, as the provider or something in front of it might. */
 const answers = (status: number, body: string) => new Promise<{ payments: Payments; close: () => void }>((done) => { const s = http.createServer((q, r) => { q.resume().on("end", () => { r.writeHead(status, { "content-type": "application/json" }); r.end(body); }); }); s.listen(0, "127.0.0.1", () => done({ payments: paymentsClient(`http://127.0.0.1:${(s.address() as { port: number }).port}`, "T", 1_000), close: () => s.close() })); });
 
@@ -27,14 +32,21 @@ describe("the provider refuses a refund", { concurrency: parallel }, () => {
     });
     test("a person already has the case when the refusal comes in: the customer and the business still hear of it", async () => {
       const c = await steps(() => w()).approved(); await w().work(c.id);
-      const waits: Payments = { ...w().provider.payments, send: async (): Promise<Sent> => { await w().admin.query("UPDATE caseward.complaints SET failures = 99 WHERE id = $1", [c.id]); await w().work(c.id); assert.equal(await w().status(c.id), "HUMAN_REVIEW"); return { how: "refused", why: "answered 422" }; } };
+      const waits: Payments = { ...w().provider.payments, send: async (): Promise<Sent> => { await meanwhile(w(), c.id); return { how: "refused", why: "answered 422" }; } };
       await w().dispatch({ onlyCase: c.id, payments: waits }); await w().work(c.id); assert.equal((await w().action(c.id)).status, "FAILED");
       for (const who of ["customer", "staff"]) assert.equal((await told(w(), c.id, who)).filter((m) => /refused/.test(m)).length, 1, who); assert.match((await told(w(), c.id)).at(-1)!, /stays open and is waiting on them/);
     });
-    test("the business declined while the request was on its way, and the customer was told that it may still go through: the refusal clears that up, without reopening the case", async () => {
-      const c = await steps(() => w()).approved(); await w().work(c.id);
-      const waits: Payments = { ...w().provider.payments, send: async (): Promise<Sent> => { await w().admin.query("UPDATE caseward.complaints SET failures = 99 WHERE id = $1", [c.id]); await w().work(c.id); await w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "decline", "We won't refund this"); await w().work(c.id); return { how: "refused", why: "answered 422" }; } };
-      await w().dispatch({ onlyCase: c.id, payments: waits }); assert.match((await told(w(), c.id)).at(-1)!, doubt, "nobody knew yet"); for (let i = 0; i < 3; i++) await w().run(c.id);
+    test("nobody can decline while the request is on its way. Once it was refused they can, and the customer hears both, in that order", async () => {
+      const c = await steps(() => w()).approved(); await w().work(c.id); let early: unknown; const decline = async () => w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "decline", "We won't refund this");
+      const waits: Payments = { ...w().provider.payments, send: async (): Promise<Sent> => { await meanwhile(w(), c.id, async () => { early = await refusedWith(decline()); }); return { how: "refused", why: "answered 422" }; } };
+      await w().dispatch({ onlyCase: c.id, payments: waits }); assert.equal(early, "CW004"); await decline(); for (let i = 0; i < 3; i++) await w().run(c.id);
+      assert.deepEqual([(await w().action(c.id)).status, await w().status(c.id)], ["FAILED", "DECLINED"]); const [refusal, declined] = (await told(w(), c.id)).slice(-2);
+      assert.match(refusal!, /refused.*No refund was completed through that request/); assert.match(declined!, /decided not to go ahead/); assert.doesNotMatch(declined!, doubt);
+    });
+    test("the decline is applied just before the refusal is read: the customer still hears of the refusal, and the case isn't reopened", async () => {
+      const c = await steps(() => w()).approved(); await w().work(c.id); const refuses: Payments = { ...w().provider.payments, send: async (): Promise<Sent> => { await meanwhile(w(), c.id); return { how: "refused", why: "answered 422" }; } };
+      await w().dispatch({ onlyCase: c.id, payments: refuses }); await w().decideCase(w().web, "m1", c.id, await w().evidenceVersion(c.id), "decline", "We won't refund this"); await w().admin.query("UPDATE caseward.complaints SET status = 'DECLINED' WHERE id = $1", [c.id]); // the moment between the worker's two looks can't be hit on purpose
+      assert.equal((await w().rows("SELECT 1 FROM caseward.attention WHERE id = $1", c.id)).length, 1, "the worker is called"); for (let i = 0; i < 3; i++) await w().run(c.id);
       assert.deepEqual([(await w().action(c.id)).status, await w().status(c.id)], ["FAILED", "DECLINED"]); const all = await told(w(), c.id), now = all.at(-1)!; assert.match(now, /refused.*No refund was completed through that request/); assert.doesNotMatch(now, /stays open|waiting on/); assert.equal(all.filter((m) => /refused/.test(m)).length, 1);
       assert.equal((await w().rows("SELECT 1 FROM caseward.attention WHERE id = $1", c.id)).length, 0, "nothing is left to do");
     });

@@ -121,7 +121,9 @@ async function step(session: Session, options: Options): Promise<boolean> {
       if (result === "waiting" && (await read(session)).status === c.status && c.status === "ACTION_IN_PROGRESS") throw new Error("the action did not move forward");
       return true;
     }
-    default: return handleCustomer(session);
+    default:
+      if (c.status === "DECLINED" && (await currentAction(session.db, c.id))?.news) { await takeResult(session); return true; }
+      return handleCustomer(session);
   }
 }
 

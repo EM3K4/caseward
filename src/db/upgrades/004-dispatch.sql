@@ -11,8 +11,11 @@ CREATE TABLE payment_providers (
   simulated boolean NOT NULL,
   protected_for interval,                          -- how long it treats the same key as the same request. Empty: it has no repeat protection
   lookup boolean NOT NULL,                         -- it can be asked whether it knows a key. "Not found" never proves that a request can't still arrive
-  -- With neither, nobody can find out what became of an interrupted request. Only a simulated provider may be like that.
-  CONSTRAINT outcome_can_be_found_out CHECK (simulated OR protected_for IS NOT NULL OR lookup)
+  repeats_tried text,                              -- how someone tried this out: the same key again, many at once, and after a lost reply. A provider's own claim isn't enough
+  CONSTRAINT simulated_by_name CHECK (simulated = (name ~ '^simulated(-|$)')), -- the program reads the name, so it must be true
+  -- Something on the network can send one request twice. Asking finds that out only after the money has moved twice, so a real provider must recognise the repeat.
+  CONSTRAINT recognises_repeats CHECK (simulated OR coalesce(protected_for > interval '0', false)),
+  CONSTRAINT repeats_were_tried CHECK (simulated OR coalesce(repeats_tried ~ '\S', false))
 );
 INSERT INTO payment_providers VALUES -- one simulated provider, in the four kinds that exist
   ('simulated', 'demo', true, '24 hours', true), ('simulated-keys-only', 'demo', true, '24 hours', false), ('simulated-lookup-only', 'demo', true, NULL, true), ('simulated-neither', 'demo', true, NULL, false);
@@ -106,14 +109,15 @@ CREATE FUNCTION order_closed(oid text) RETURNS text LANGUAGE sql STABLE SECURITY
 
 -- A request may still have gone through, or may still go through, although nothing on record shows it. Nobody may be told otherwise.
 CREATE FUNCTION outcome_uncertain(a actions) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$ SELECT a.status IN ('SENDING', 'UNKNOWN', 'NOT_EXECUTED') AND may_have_left(a.action_key) $$;
--- Every request that might have left is accounted for: the one dispatcher that held it says that it never sent it. This only changes what people are told.
--- It opens nothing: may_have_left, order_closed and the check before a direct payment don't look at it.
-CREATE FUNCTION never_sent(a actions) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
-  SELECT outcome_uncertain(a) AND NOT EXISTS (SELECT 1 FROM send_permits s WHERE s.action_key = a.action_key AND s.outcome IS DISTINCT FROM 'never_left'
-    AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.source = 'late_answer' AND e.payload->>'permit' = s.id::text AND e.payload->>'answer' = 'never_left')) $$;
--- What a page may say about the case: uncertain, never_sent, or nothing.
+-- Every request that might have left is accounted for: the one dispatcher that held it says that it never sent it, or that the provider clearly refused it.
+-- Empty: at least one isn't. This only changes what people are told. It opens nothing: may_have_left, order_closed and the check before a direct payment don't look at it.
+CREATE FUNCTION accounted_for(a actions) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
+  SELECT CASE WHEN NOT outcome_uncertain(a) OR bool_or(how IS NULL) THEN NULL WHEN bool_or(how = 'refused') THEN 'refused' ELSE 'never_sent' END FROM (
+    SELECT CASE WHEN s.outcome IN ('never_left', 'refused') THEN s.outcome ELSE (SELECT e.payload->>'answer' FROM evidence e WHERE e.source = 'late_answer' AND e.payload->>'permit' = s.id::text AND e.payload->>'answer' IN ('never_left', 'refused')) END AS how
+    FROM send_permits s WHERE s.action_key = a.action_key) x $$;
+-- What a page may say about the case: uncertain, refused, never_sent, or nothing.
 CREATE FUNCTION case_doubt(cid text) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
-  SELECT CASE WHEN bool_or(NOT never_sent(a)) THEN 'uncertain' WHEN count(*) > 0 THEN 'never_sent' END FROM actions a WHERE sees_case(cid, false) AND complaint_id = cid AND kind <> 'courier_trace' AND outcome_uncertain(a) $$;
+  SELECT CASE WHEN bool_or(accounted_for(a) IS NULL) THEN 'uncertain' WHEN bool_or(accounted_for(a) = 'refused') THEN 'refused' WHEN count(*) > 0 THEN 'never_sent' END FROM actions a WHERE sees_case(cid, false) AND complaint_id = cid AND kind <> 'courier_trace' AND outcome_uncertain(a) $$;
 
 -- What a late answer changes for people, compared with what the record says now. Empty: nothing, or nothing yet.
 CREATE FUNCTION late_news(e evidence) RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = caseward, pg_temp AS $$
@@ -267,6 +271,8 @@ WHERE (c.next_try_real IS NULL OR c.next_try_real <= now()) AND (
   OR (c.status = 'NEEDS_INFO' AND EXISTS (SELECT 1 FROM evidence WHERE complaint_id = c.id AND source_kind = 'customer' AND at_demo > c.waiting_since_demo))
   OR (c.status = 'NEEDS_INFO' AND c.waiting_since_demo + follow_up_hours(c.id, 'confirm_within_hours', 168) <= demo_now())
   OR (c.status = 'HUMAN_REVIEW' AND (EXISTS (SELECT 1 FROM human_decisions WHERE complaint_id = c.id AND handled_real IS NULL) OR EXISTS (SELECT 1 FROM action_outbox o JOIN actions a USING (action_key) WHERE a.complaint_id = c.id AND a.round = c.round AND o.news)))
+  -- The business declined just after the provider refused, before that news was read. The customer still has to hear of the refusal
+  OR (c.status = 'DECLINED' AND EXISTS (SELECT 1 FROM action_outbox o JOIN actions a USING (action_key) WHERE a.complaint_id = c.id AND a.round = c.round AND a.status = 'FAILED' AND o.news))
   -- Whatever the case's status: a late answer that changes something, which nobody has been told about yet
   OR EXISTS (SELECT 1 FROM evidence e WHERE e.complaint_id = c.id AND e.source = 'late_answer' AND NOT EXISTS (SELECT 1 FROM messages WHERE complaint_id = c.id AND dedupe_key = concat('staff:late:', e.id, ':', late_news(e))) AND late_news(e) IS NOT NULL)
   OR (c.status IN ('AWAITING_CUSTOMER', 'UNCONFIRMED') AND EXISTS (SELECT 1 FROM confirmations WHERE complaint_id = c.id AND round = c.round))
@@ -473,10 +479,10 @@ DO $$ DECLARE t text; BEGIN
 CREATE POLICY web_read ON provider_confirmations FOR SELECT TO caseward_web USING (sees_case(complaint_id, true));
 CREATE POLICY web_write ON provider_confirmations FOR INSERT TO caseward_web WITH CHECK (given_by = me());
 
-REVOKE EXECUTE ON FUNCTION request_for(actions), fingerprint_of(jsonb), only_once(actions), may_have_left(text), order_closed(text), outcome_uncertain(actions), never_sent(actions), case_doubt(text), late_news(evidence), hand_over(), check_outbox(), check_permit(), check_source(), check_confirmation(), cancel_unsent(text), news_read(text, text),
+REVOKE EXECUTE ON FUNCTION request_for(actions), fingerprint_of(jsonb), only_once(actions), may_have_left(text), order_closed(text), outcome_uncertain(actions), accounted_for(actions), case_doubt(text), late_news(evidence), hand_over(), check_outbox(), check_permit(), check_source(), check_confirmation(), cancel_unsent(text), news_read(text, text),
   hold_action(bigint, text), tell_worker(text, text), not_settled(text, int[], int), dispatch_begin(bigint, uuid, text, int[], int), dispatch_work(bigint, uuid, text), claim_send(bigint, text, text), begin_send(bigint, uuid, text, int, int), save_report(actions, text, boolean, jsonb),
   record_send(bigint, uuid, bigint, text, text, boolean, jsonb, text, int[], int), record_look(bigint, text, text, text, boolean, jsonb, text, int[], int, int), apply_confirmation(bigint, bigint), dispatch_trouble(bigint, text, int[], int), hand_in_late(bigint, uuid, bigint, jsonb, text, text, boolean, text, bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION order_closed(text), cancel_unsent(text), news_read(text, text), outcome_uncertain(actions), never_sent(actions), late_news(evidence) TO caseward_worker;
+GRANT EXECUTE ON FUNCTION order_closed(text), cancel_unsent(text), news_read(text, text), outcome_uncertain(actions), accounted_for(actions), late_news(evidence) TO caseward_worker;
 GRANT EXECUTE ON FUNCTION case_doubt(text) TO caseward_web;
 -- The dispatcher's login can run these functions and nothing else. It can't read or write a single table.
 GRANT USAGE ON SCHEMA caseward TO caseward_dispatcher;
